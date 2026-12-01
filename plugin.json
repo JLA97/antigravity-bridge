@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "antigravity-bridge",
+  "version": "0.1.0",
+  "description": "Delegate tasks from Codex to the official local Google Antigravity agent over ACP.",
+  "author": {
+    "name": "JLA97",
+    "url": "https://github.com/JLA97"
+  },
+  "repository": "https://github.com/JLA97/antigravity-bridge",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Antigravity Bridge",
+        "shortDescription": "Delegate from Codex to local Antigravity.",
+        "longDescription": "Send tasks to your signed-in local Antigravity agent. Read and resume sessions, poll or cancel turns, and relay one-time permissions.",
+        "developerName": "JLA97",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://github.com/JLA97/antigravity-bridge",
+        "defaultPrompt": [
+          "Ask Antigravity to review the current project changes."
+        ]
+      }
+    }
+  }
+}

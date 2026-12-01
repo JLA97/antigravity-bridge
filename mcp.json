@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "antigravity_bridge": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/bridge.mjs", "serve", "--plugin"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

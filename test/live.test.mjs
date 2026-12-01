@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { startRpc } from "./rpc-client.mjs";
+
+const launcher = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
+
+test("Codex app-server calls the bridge over MCP and Antigravity executes and resumes a task", {
+  skip: process.env.ANTIGRAVITY_BRIDGE_LIVE !== "1" && "set ANTIGRAVITY_BRIDGE_LIVE=1 to use the signed-in local agent",
+  timeout: 185_000,
+}, async (t) => {
+  const pluginId = process.env.ANTIGRAVITY_BRIDGE_LIVE_PLUGIN;
+  const workspace = process.env.ANTIGRAVITY_BRIDGE_LIVE_WORKSPACE || os.tmpdir();
+  const cwd = await realpath(await mkdtemp(path.join(workspace, "antigravity-bridge-live-")));
+  let server = "antigravity_bridge_e2e";
+  let liveForms = 0;
+  const config = `mcp_servers={${server}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([launcher, "serve", "--root", cwd])},tool_timeout_sec=45}}`;
+  const options = pluginId
+    ? ["-c", "mcp_servers={}", "-c", "plugins={" + JSON.stringify(pluginId) + "={enabled=true}}"]
+    : ["-c", config, "-c", "plugins={}"];
+  const host = startRpc(process.env.ANTIGRAVITY_BRIDGE_CODEX_BIN || "codex", [
+    ...options, "app-server", "--stdio",
+  ], {
+    cwd,
+    handleRequest(message) {
+      assert.ok(pluginId);
+      assert.equal(message.method, "mcpServer/elicitation/request");
+      assert.match(message.params.message, /result\.txt/);
+      assert.equal(message.params.requestedSchema.properties.confirm.default, false);
+      liveForms += 1;
+      return { action: "accept", content: { confirm: true } };
+    },
+  });
+  t.after(async () => {
+    await host.stop();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  await host.request("initialize", {
+    clientInfo: { name: "antigravity_bridge_e2e", version: "0.1.0" },
+    capabilities: { experimentalApi: true },
+  });
+  host.notify("initialized");
+  const { thread } = await host.request("thread/start", {
+    cwd, ephemeral: true,
+    ...(pluginId ? { approvalPolicy: "on-request", approvalsReviewer: "user" } : { approvalPolicy: "never" }),
+  });
+  const discovery = await host.request("mcpServerStatus/list", { threadId: thread.id, ...(pluginId ? {} : { serverName: server }) });
+  const registration = discovery.data?.find((entry) => entry.tools?.antigravity_delegate);
+  assert.ok(registration, "Codex must discover the delegation tool");
+  if (pluginId) server = registration.name;
+
+  async function call(tool, args) {
+    const result = await host.request("mcpServer/tool/call", {
+      threadId: thread.id, server, tool, arguments: args,
+    });
+    const value = JSON.parse(result.content[0].text);
+    assert.equal(Boolean(result.isError), false, JSON.stringify(value));
+    return value;
+  }
+
+  let liveApprovals = 0;
+  async function finish(turn) {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      if (turn.status === "awaiting_approval") {
+        for (const approval of turn.pendingApprovals) {
+          assert.equal(approval.sessionId, turn.sessionId);
+          // This test explicitly approves the single prepared write in its disposable workspace.
+          assert.equal(approval.toolCall.kind, "edit");
+          const operation = JSON.stringify(approval.toolCall);
+          const allowedPaths = ["result.txt", "./result.txt", path.join(cwd, "result.txt")];
+          assert.ok(allowedPaths.some((item) => operation.includes(JSON.stringify(item))), operation);
+          for (const item of approval.toolCall.paths ?? []) assert.ok(allowedPaths.includes(item), operation);
+          liveApprovals += 1;
+          turn = await call("antigravity_approval_respond", { approvalId: approval.approvalId, decision: "approve", waitTimeoutMs: 1_000 });
+        }
+      } else if (turn.status === "running_in_background") {
+        turn = await call("antigravity_turn_status", { turnId: turn.turnId, waitTimeoutMs: 5_000 });
+      } else {
+        assert.equal(turn.status, "completed", JSON.stringify(turn));
+        return turn;
+      }
+    }
+    await call("antigravity_turn_interrupt", { turnId: turn.turnId, waitTimeoutMs: 0 });
+    assert.fail("Antigravity exceeded the live test deadline.");
+  }
+
+  const capabilities = await call("antigravity_capabilities", {});
+  assert.equal(capabilities.protocolVersion, 1);
+  assert.equal(capabilities.session.resume, true);
+  const value = "bridge-indigo-641";
+  await writeFile(path.join(cwd, "input.txt"), value + "\n");
+  const initial = await call("antigravity_delegate", {
+    cwd,
+    prompt: "Read input.txt with the built-in file tool. Use the built-in file tool to create result.txt containing the same exact value with a final newline. Use only those files and no shell commands or other agents. After writing the file, reply with that value.",
+    waitTimeoutMs: 0,
+  });
+  assert.equal(initial.status, "running_in_background");
+  const first = await finish(initial);
+  assert.ok(first.sessionId);
+  assert.match(first.response, /bridge-indigo-641/);
+  assert.equal(await readFile(path.join(cwd, "result.txt"), "utf8"), value + "\n");
+
+  const list = await call("antigravity_session_list", { cwd });
+  assert.ok(list.sessions.some((entry) => entry.sessionId === first.sessionId));
+
+  const history = await call("antigravity_session_read", { cwd, sessionId: first.sessionId });
+  assert.equal(history.source, "replayed");
+  assert.ok(history.messages.some((message) => message.role === "assistant" && message.text.includes(value)));
+
+  const second = await finish(await call("antigravity_delegate", {
+    cwd, mode: "resume", sessionId: first.sessionId,
+    prompt: "Without using tools, repeat the value you returned in your previous message.",
+    waitTimeoutMs: 0,
+  }));
+  assert.equal(second.sessionId, first.sessionId);
+  assert.match(second.response, /bridge-indigo-641/);
+  if (pluginId && liveApprovals) assert.equal(liveForms, liveApprovals);
+  t.diagnostic(`Live ACP approvals forwarded: ${liveApprovals}`);
+  if (pluginId) t.diagnostic("Native Codex confirmation forms: " + liveForms);
+});
