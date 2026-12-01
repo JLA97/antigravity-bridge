@@ -10,7 +10,7 @@ import { startRpc } from "./rpc-client.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = fileURLToPath(new URL("./fixture-agy.mjs", import.meta.url));
 
-async function startPlugin(t, { configure, handleRequest, supportsForm = false } = {}) {
+async function startPlugin(t, { configure, handleRequest, supportsForm = false, supportsAuto = true } = {}) {
   const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), "antigravity-plugin-test-")));
   const configPath = path.join(cwd, "config.json");
   if (configure) await writeFile(configPath, JSON.stringify({ roots: [cwd], agy: fixture }));
@@ -21,7 +21,10 @@ async function startPlugin(t, { configure, handleRequest, supportsForm = false }
   const expand = (value) => value.replaceAll("${PLUGIN_ROOT}", root);
   const rpc = startRpc(entry.command, entry.args.map(expand), {
     cwd: expand(entry.cwd),
-    env: { ...process.env, ANTIGRAVITY_BRIDGE_CONFIG: configPath },
+    env: {
+      ...process.env, ANTIGRAVITY_BRIDGE_CONFIG: configPath,
+      BRIDGE_TEST_INITIAL_MODE: "default", BRIDGE_TEST_AUTO_SUPPORTED: supportsAuto ? "1" : "0",
+    },
     handleRequest,
   });
   t.after(async () => {
@@ -51,13 +54,38 @@ test("plugin packaging resolves the public marketplace and starts without worksp
   const [{ name, source }] = marketplace.plugins;
   const manifest = JSON.parse(await readFile(path.join(root, source.path, "plugin.json")));
   assert.equal(manifest.name, name);
+  const { version } = JSON.parse(await readFile(path.join(root, "package.json")));
+  assert.equal(manifest.version, version);
   assert.equal(manifest.extensions["com.openai"].requires_local_executor, true);
   const { call, cwd, configPath } = await startPlugin(t);
   assert.deepEqual(await call("capabilities"), {
-    configured: false, roots: [], configPath,
+    configured: false, defaultExecutionMode: "auto", roots: [], configPath,
     setup: "Set roots to an array of absolute workspace directories, then restart Codex.",
   });
   await call("delegate", { prompt: "no granted workspace", cwd }, "ROOTS_NOT_CONFIGURED");
+});
+
+test("installed plugin uses auto for new and resumed turns and honors explicit modes", async (t) => {
+  const { call } = await startPlugin(t, { configure: true });
+  const first = await call("delegate", { prompt: "first" });
+  assert.equal(first.executionMode, "auto");
+  assert.match(first.response, /^auto\//);
+  const explicit = await call("delegate", { mode: "resume", sessionId: first.sessionId, prompt: "second", executionMode: "default" });
+  assert.equal(explicit.executionMode, "default");
+  const resumed = await call("delegate", { mode: "resume", sessionId: first.sessionId, prompt: "third" });
+  assert.equal(resumed.executionMode, "auto");
+  assert.match(resumed.response, /^auto\//);
+});
+
+test("missing auto falls back only when the plugin chooses the mode", async (t) => {
+  const { call } = await startPlugin(t, { configure: true, supportsAuto: false });
+  const fallback = await call("delegate", { prompt: "delegate with an account without auto" });
+  assert.equal(fallback.status, "completed");
+  assert.equal(fallback.executionMode, "default");
+  assert.equal(fallback.executionModeFallback, "auto_unavailable");
+  const explicit = await call("delegate", { prompt: "require auto", executionMode: "auto" });
+  assert.equal(explicit.status, "failed");
+  assert.equal(explicit.error.code, "MODE_UNSUPPORTED");
 });
 
 test("plugin approvals reach ACP only after the MCP client confirms the operation", async (t) => {

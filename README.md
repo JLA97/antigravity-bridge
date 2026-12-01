@@ -22,7 +22,7 @@ codex plugin add antigravity-bridge@antigravity-bridge
 
 有多个项目时可列出多个根目录。若插件找不到 `agy`，可在同一个文件中设置 `"agy": "/absolute/path/to/agy"`。根目录由使用者在本机配置。插件在 `roots` 为空时会提供配置提示。更新配置后重启 Codex。
 
-4. 在 Codex 中说「让反重力检查这个项目的测试入口，列出相关文件和运行方式」。反重力要求权限时，Codex 会显示操作供你确认。选择允许一次后，插件才把同意传回反重力。 Codex 会话需要允许交互审批，例如 `approval_policy = "on-request"`。
+4. 在 Codex 中说「让反重力更新这个项目的测试文件」。插件默认使用反重力的 `auto` 模式。反重力要求权限时，Codex 会显示操作供你确认。选择允许一次后，插件才把同意传回反重力。 Codex 会话需要允许交互审批，例如 `approval_policy = "on-request"`。
 
 ## 手工接入 MCP
 
@@ -58,7 +58,9 @@ approval_mode = "prompt"
 | `antigravity_approval_respond` | 根据用户的决定允许一次或拒绝一次。 |
 | `antigravity_review_start` | 以 Plan 模式委托审查未提交修改、基准分支、指定提交或自定义范围。 |
 
-`cwd` 默认取第一个根目录。`antigravity_delegate` 可指定 `executionMode`、反重力提供的 `model` 和 `effort`，以及受同一工作区范围约束的 `additionalDirectories`。默认使用 ACP 的 `default` 模式，反重力自身的权限规则继续生效。已保存会话需要匹配原始工作目录，附加目录在续接时重新传入。
+`cwd` 默认取第一个根目录。`antigravity_delegate` 可指定 `executionMode`、反重力提供的 `model` 和 `effort`，以及受同一工作区范围约束的 `additionalDirectories`。安装版的委托和续接默认使用 `auto`。反重力未提供 `auto` 时，插件回退到 `default`，并在回合状态的 `executionModeFallback` 中注明。回合状态的 `executionMode` 显示实际使用的模式。可以显式传入 `executionMode: "default"` 恢复逐项确认，或选择其他可用模式。手工接入 MCP 的默认模式为 `default`。
+
+在 `auto` 模式下，反重力自动批准工作区编辑并默认在终端沙箱中执行命令。Antigravity CLI 1.5.14+ 的 `auto` 也会默认允许读取工作区外的文件。用户配置的允许、询问和拒绝规则优先。已保存会话需要匹配原始工作目录，附加目录在续接时重新传入。 [反重力执行模式](https://antigravity.google/docs/cli/modes)
 
 一项长任务可以传 `waitTimeoutMs: 0` 立即拿到 `turnId`。用状态工具查看 `running_in_background` 或 `awaiting_approval`，等到 `completed`、`incomplete`、`failed` 或 `interrupted`。`sessionId` 可用于续接保存的会话。`turnId` 和审批 ID 属于当前 MCP 进程。每个回合结束后，桥接会通过 ACP 释放会话连接。
 

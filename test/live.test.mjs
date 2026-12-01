@@ -18,6 +18,7 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   const cwd = await realpath(await mkdtemp(path.join(workspace, "antigravity-bridge-live-")));
   let server = "antigravity_bridge_e2e";
   let liveForms = 0;
+  let expectedApprovalFile = "result.txt";
   const config = `mcp_servers={${server}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([launcher, "serve", "--root", cwd])},tool_timeout_sec=45}}`;
   const options = pluginId
     ? ["-c", "mcp_servers={}", "-c", "plugins={" + JSON.stringify(pluginId) + "={enabled=true}}"]
@@ -29,7 +30,7 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
     handleRequest(message) {
       assert.ok(pluginId);
       assert.equal(message.method, "mcpServer/elicitation/request");
-      assert.match(message.params.message, /result\.txt/);
+      assert.ok(message.params.message.includes(expectedApprovalFile));
       assert.equal(message.params.requestedSchema.properties.confirm.default, false);
       liveForms += 1;
       return { action: "accept", content: { confirm: true } };
@@ -63,7 +64,8 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   }
 
   let liveApprovals = 0;
-  async function finish(turn) {
+  async function finish(turn, expectedFile = "result.txt") {
+    expectedApprovalFile = expectedFile;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       if (turn.status === "awaiting_approval") {
@@ -72,7 +74,7 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
           // This test explicitly approves the single prepared write in its disposable workspace.
           assert.equal(approval.toolCall.kind, "edit");
           const operation = JSON.stringify(approval.toolCall);
-          const allowedPaths = ["result.txt", "./result.txt", path.join(cwd, "result.txt")];
+          const allowedPaths = [expectedFile, "./" + expectedFile, path.join(cwd, expectedFile)];
           assert.ok(allowedPaths.some((item) => operation.includes(JSON.stringify(item))), operation);
           for (const item of approval.toolCall.paths ?? []) assert.ok(allowedPaths.includes(item), operation);
           liveApprovals += 1;
@@ -96,12 +98,14 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   await writeFile(path.join(cwd, "input.txt"), value + "\n");
   const initial = await call("antigravity_delegate", {
     cwd,
+    executionMode: "default",
     prompt: "Read input.txt with the built-in file tool. Use the built-in file tool to create result.txt containing the same exact value with a final newline. Use only those files and no shell commands or other agents. After writing the file, reply with that value.",
     waitTimeoutMs: 0,
   });
   assert.equal(initial.status, "running_in_background");
   const first = await finish(initial);
   assert.ok(first.sessionId);
+  assert.equal(first.executionMode, "default");
   assert.match(first.response, /bridge-indigo-641/);
   assert.equal(await readFile(path.join(cwd, "result.txt"), "utf8"), value + "\n");
 
@@ -112,14 +116,26 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   assert.equal(history.source, "replayed");
   assert.ok(history.messages.some((message) => message.role === "assistant" && message.text.includes(value)));
 
+  const firstApprovals = liveApprovals;
   const second = await finish(await call("antigravity_delegate", {
     cwd, mode: "resume", sessionId: first.sessionId,
-    prompt: "Without using tools, repeat the value you returned in your previous message.",
+    prompt: pluginId
+      ? "Use your previous reply to create continued.txt with the same exact value and a final newline. Use only the built-in file tool for continued.txt, without shell commands or other agents. After writing, reply with that value."
+      : "Without using tools, repeat the value you returned in your previous message.",
     waitTimeoutMs: 0,
-  }));
+  }), "continued.txt");
   assert.equal(second.sessionId, first.sessionId);
   assert.match(second.response, /bridge-indigo-641/);
-  if (pluginId && liveApprovals) assert.equal(liveForms, liveApprovals);
+  if (pluginId) {
+    if (second.executionMode === "default") assert.equal(second.executionModeFallback, "auto_unavailable");
+    else assert.equal(second.executionMode, "auto");
+    assert.equal(await readFile(path.join(cwd, "continued.txt"), "utf8"), value + "\n");
+    assert.equal(liveForms, liveApprovals);
+    t.diagnostic("Workspace write approvals in explicit default: " + firstApprovals);
+    t.diagnostic("Workspace write approvals in plugin default (" + second.executionMode + "): " + (liveApprovals - firstApprovals));
+  } else {
+    assert.equal(second.executionMode, "default");
+  }
   t.diagnostic(`Live ACP approvals forwarded: ${liveApprovals}`);
   if (pluginId) t.diagnostic("Native Codex confirmation forms: " + liveForms);
 });

@@ -62,7 +62,10 @@ try {
     if (!values.plugin && !config.roots.length) {
       throw new BridgeError("INVALID_INPUT", "Configure at least one --root before starting the MCP server.");
     }
-    bridge = new AntigravityBridge({ ...config, version });
+    bridge = new AntigravityBridge({
+      ...config, version,
+      defaultExecutionMode: values.plugin ? "auto" : "default",
+    });
     if (command === "serve") {
       serveMcp(bridge, { confirmApprovals: values.plugin });
     } else if (command === "doctor") {

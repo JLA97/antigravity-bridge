@@ -7,7 +7,10 @@ if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["acp", "--sandbox"
 const sessions = new Map();
 const active = new Map();
 const permissionRequests = new Map();
-const modes = ["default", "accept-edits", "auto", "plan"].map((id) => ({ id, name: id }));
+const modeIds = process.env.BRIDGE_TEST_AUTO_SUPPORTED === "0"
+  ? ["default", "accept-edits", "plan"] : ["default", "accept-edits", "auto", "plan"];
+const modes = modeIds.map((id) => ({ id, name: id }));
+const initialMode = process.env.BRIDGE_TEST_INITIAL_MODE ?? "auto";
 let nextPermission = 10_000;
 
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
@@ -56,7 +59,7 @@ lines.on("line", (line) => {
       agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {}, list: {}, additionalDirectories: {} } },
     });
     case "session/new": {
-      const session = { sessionId: randomUUID(), cwd: params.cwd, title: "Bridge task", mode: "auto", model: "fixture-default", messages: [] };
+      const session = { sessionId: randomUUID(), cwd: params.cwd, title: "Bridge task", mode: initialMode, model: "fixture-default", messages: [] };
       sessions.set(session.sessionId, session);
       return reply(info(session.sessionId));
     }
