@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,14 +9,39 @@ import { fileURLToPath } from "node:url";
 import { startRpc } from "./rpc-client.mjs";
 
 const launcher = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
+const codex = process.env.ANTIGRAVITY_BRIDGE_CODEX_BIN || "codex";
+
+// Exercise the checkout's actual plugin and skill without granting the user's
+// regular plugin access to temporary directories or changing their marketplace.
+async function installLocalPlugin(t, cwd) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "bridge-codex-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const source = path.join(home, "marketplace");
+  await mkdir(source);
+  const configPath = path.join(home, "bridge-config.json");
+  await writeFile(configPath, JSON.stringify({ roots: [cwd] }));
+  for (const entry of ["plugin.json", ".agents/plugins", "package.json", "lib", "skills", "bridge.mjs"]) {
+    await cp(path.join(path.dirname(launcher), entry), path.join(source, entry), { recursive: true });
+  }
+  const manifest = JSON.parse(await readFile(new URL("../mcp.json", import.meta.url)));
+  manifest.mcpServers.antigravity_bridge.env = { ANTIGRAVITY_BRIDGE_CONFIG: configPath };
+  await writeFile(path.join(source, "mcp.json"), JSON.stringify(manifest));
+  const env = { ...process.env, CODEX_HOME: home };
+  const pluginId = "antigravity-bridge@antigravity-bridge";
+  execFileSync(codex, ["plugin", "marketplace", "add", source], { cwd, env });
+  execFileSync(codex, ["plugin", "add", pluginId], { cwd, env });
+  return { pluginId, env };
+}
 
 test("Codex app-server calls the bridge over MCP and Antigravity executes and resumes a task", {
   skip: process.env.ANTIGRAVITY_BRIDGE_LIVE !== "1" && "set ANTIGRAVITY_BRIDGE_LIVE=1 to use the signed-in local agent",
-  timeout: 185_000,
+  timeout: 255_000,
 }, async (t) => {
-  const pluginId = process.env.ANTIGRAVITY_BRIDGE_LIVE_PLUGIN;
+  const selected = process.env.ANTIGRAVITY_BRIDGE_LIVE_PLUGIN;
   const workspace = process.env.ANTIGRAVITY_BRIDGE_LIVE_WORKSPACE || os.tmpdir();
   const cwd = await realpath(await mkdtemp(path.join(workspace, "antigravity-bridge-live-")));
+  const { pluginId, env } = selected === "local"
+    ? await installLocalPlugin(t, cwd) : { pluginId: selected, env: process.env };
   let server = "antigravity_bridge_e2e";
   let liveForms = 0;
   let expectedApprovalFile = "result.txt";
@@ -23,10 +49,10 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   const options = pluginId
     ? ["-c", "mcp_servers={}", "-c", "plugins={" + JSON.stringify(pluginId) + "={enabled=true}}"]
     : ["-c", config, "-c", "plugins={}"];
-  const host = startRpc(process.env.ANTIGRAVITY_BRIDGE_CODEX_BIN || "codex", [
+  const host = startRpc(codex, [
     ...options, "app-server", "--stdio",
   ], {
-    cwd,
+    cwd, env,
     handleRequest(message) {
       assert.ok(pluginId);
       assert.equal(message.method, "mcpServer/elicitation/request");
@@ -53,6 +79,11 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   const registration = discovery.data?.find((entry) => entry.tools?.antigravity_delegate);
   assert.ok(registration, "Codex must discover the delegation tool");
   if (pluginId) server = registration.name;
+  if (selected === "local") {
+    const skills = await host.request("skills/list", { cwds: [cwd], forceReload: true });
+    assert.ok(skills.data.flatMap((entry) => entry.skills).some((skill) =>
+      skill.pluginId === pluginId && skill.enabled && skill.name.endsWith("antigravity-collab")));
+  }
 
   async function call(tool, args) {
     const result = await host.request("mcpServer/tool/call", {
@@ -91,9 +122,14 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
     assert.fail("Antigravity exceeded the live test deadline.");
   }
 
-  const capabilities = await call("antigravity_capabilities", {});
+  const capabilities = await call("antigravity_capabilities", { cwd });
   assert.equal(capabilities.protocolVersion, 1);
   assert.equal(capabilities.session.resume, true);
+  if (selected === "local") {
+    const choices = await call("antigravity_session_options", { cwd });
+    assert.ok(choices.model?.value);
+    assert.ok(choices.executionMode.choices.some((entry) => entry.value === "plan"));
+  }
   const value = "bridge-indigo-641";
   await writeFile(path.join(cwd, "input.txt"), value + "\n");
   const initial = await call("antigravity_delegate", {
@@ -126,13 +162,25 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   }), "continued.txt");
   assert.equal(second.sessionId, first.sessionId);
   assert.match(second.response, /bridge-indigo-641/);
+  if (selected === "local" && capabilities.session.fork) {
+    const forked = await finish(await call("antigravity_delegate", {
+      cwd, mode: "fork", sessionId: first.sessionId, purpose: "review",
+      prompt: "Independently check that the two previous answers agree. Return the exact repeated value only. Do not call tools.",
+      waitTimeoutMs: 0,
+    }));
+    assert.notEqual(forked.sessionId, first.sessionId);
+    assert.equal(forked.executionMode, "plan");
+    assert.match(forked.response, /bridge-indigo-641/);
+    const recent = await call("antigravity_turn_list", { cwd });
+    assert.ok(recent.turns.some((entry) => entry.turnId === forked.turnId));
+    t.diagnostic("Forked review completed in plan mode.");
+  }
   if (pluginId) {
-    if (second.executionMode === "default") assert.equal(second.executionModeFallback, "auto_unavailable");
-    else assert.equal(second.executionMode, "auto");
+    assert.equal(second.executionMode, "default");
     assert.equal(await readFile(path.join(cwd, "continued.txt"), "utf8"), value + "\n");
     assert.equal(liveForms, liveApprovals);
     t.diagnostic("Workspace write approvals in explicit default: " + firstApprovals);
-    t.diagnostic("Workspace write approvals in plugin default (" + second.executionMode + "): " + (liveApprovals - firstApprovals));
+    t.diagnostic("Workspace write approvals on resume (" + second.executionMode + "): " + (liveApprovals - firstApprovals));
   } else {
     assert.equal(second.executionMode, "default");
   }

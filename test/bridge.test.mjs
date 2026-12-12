@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, realpath, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -13,13 +13,13 @@ import { startRpc } from "./rpc-client.mjs";
 const launcher = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
 const fixture = fileURLToPath(new URL("./fixture-agy.mjs", import.meta.url));
 
-async function withBridge(t) {
+async function withBridge(t, env = {}) {
   const temp = await realpath(await mkdtemp(path.join(os.tmpdir(), "antigravity-bridge-test-")));
   const cwd = path.join(temp, "allowed");
   const outside = path.join(temp, "outside");
   await Promise.all([mkdir(cwd), mkdir(outside)]);
   const server = startRpc(process.execPath, [launcher, "serve", "--root", cwd, "--agy", fixture], {
-    env: { ...process.env, BRIDGE_TEST_FOREIGN: outside },
+    env: { ...process.env, BRIDGE_TEST_FOREIGN: outside, ...env },
   });
   t.after(async () => {
     await server.stop();
@@ -42,7 +42,8 @@ async function withBridge(t) {
 
 test("stdio discovery, strict tool arguments, and scoped canonical workspaces", async (t) => {
   const { cwd, outside, names, call } = await withBridge(t);
-  assert.equal(names.length, 9);
+  assert.ok(names.includes("antigravity_session_options"));
+  assert.ok(names.includes("antigravity_turn_list"));
   await symlink(outside, path.join(cwd, "escape"), "dir");
   await call("delegate", { prompt: "task", cwd: path.join(cwd, "escape") }, "CWD_OUTSIDE_ROOTS");
   await call("delegate", { prompt: "task", additionalDirectories: [outside] }, "CWD_OUTSIDE_ROOTS");
@@ -142,4 +143,159 @@ test("JSON line framing preserves UTF-8 split across chunks", () => {
   stream.write(value.subarray(0, 10));
   stream.end(value.subarray(10));
   assert.deepEqual(received, [{ text: "代理" }]);
+});
+
+test("new model choices replace effort options, unsupported requests fail before the prompt", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_CONFIG_MODE: "1" });
+  const options = await call("session_options", { model: "known-model" });
+  assert.equal(options.model.value, "known-model");
+  assert.deepEqual(options.effort.choices, [{ value: "high" }]);
+  assert.deepEqual((await call("turn_list")).turns, []);
+  const task = { prompt: "one", model: "known-model", effort: "high" };
+  const result = await call("delegate", task);
+  assert.equal(result.status, "completed");
+  assert.equal(result.executionMode, "default");
+  assert.equal(result.model, task.model);
+  assert.equal(result.effort, task.effort);
+  assert.equal(result.tokenUsage, null);
+  for (const settings of [{ model: "unknown" }, { effort: "low" }]) {
+    const failed = await call("delegate", { ...task, ...settings });
+    assert.equal(failed.error.code, "CONFIG_UNSUPPORTED");
+    assert.equal(failed.response, "");
+  }
+});
+
+test("fork inherits context, but later messages stay separate and advisory restrictions follow both branches", async (t) => {
+  const { call } = await withBridge(t);
+  const first = await call("review_start");
+  const child = await call("delegate", { prompt: "independent branch", mode: "fork", sessionId: first.sessionId });
+  assert.equal(child.status, "completed");
+  assert.notEqual(child.sessionId, first.sessionId);
+  assert.equal(child.forkedFromSessionId, first.sessionId);
+  assert.equal(child.executionMode, "plan");
+  assert.equal(child.purpose, "review");
+  const original = await call("session_read", { sessionId: first.sessionId });
+  const branch = await call("session_read", { sessionId: child.sessionId });
+  assert.deepEqual(branch.messages.slice(0, 2), original.messages);
+  assert.equal(branch.messages.length, 4);
+  for (const sessionId of [first.sessionId, child.sessionId]) {
+    const followup = { sessionId, mode: "resume", prompt: "approval" };
+    await call("delegate", { ...followup, executionMode: "auto" }, "PROTECTED_SESSION");
+    await call("delegate", { ...followup, purpose: "implementation" }, "PROTECTED_SESSION");
+    const done = await call("delegate", followup);
+    assert.equal(done.executionMode, "plan");
+    assert.equal(done.deniedPermissions, 1);
+    assert.equal(done.response, "permission:reject-fixture");
+  }
+});
+
+test("ACP image content is scoped to the current turn and bounded by type, count and total size", async (t) => {
+  const { call, cwd, outside } = await withBridge(t);
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const image = path.join(cwd, "pixel.png");
+  await writeFile(image, png);
+  const task = { prompt: "picture", images: [image] };
+  const result = await call("delegate", task);
+  assert.equal(result.response, "image/image/png/" + png.toString("base64").length);
+  await call("delegate", { ...task, images: Array(5).fill(image) }, "INVALID_INPUT");
+  const external = path.join(outside, "escape.png");
+  await writeFile(external, png);
+  const link = path.join(cwd, "link.png");
+  await symlink(external, link);
+  await call("delegate", { ...task, images: [link] }, "IMAGE_OUTSIDE_WORKSPACE");
+  await writeFile(image, "plain text");
+  await call("delegate", task, "INVALID_IMAGE");
+  await writeFile(image, Buffer.concat([png, Buffer.alloc(4 * 1024 * 1024)]));
+  await call("delegate", task, "IMAGE_TOO_LARGE");
+});
+
+test("legacy agents reject fork and images without silently downgrading", async (t) => {
+  const { call, cwd } = await withBridge(t, { BRIDGE_TEST_LEGACY: "1" });
+  const capabilities = await call("capabilities");
+  assert.equal(capabilities.session.fork, false);
+  assert.equal(capabilities.prompt.image, false);
+  const original = await call("delegate", { prompt: "one" });
+  const fork = await call("delegate", { prompt: "two", sessionId: original.sessionId, mode: "fork" });
+  assert.equal(fork.error.code, "SESSION_FORK_UNSUPPORTED");
+  const image = path.join(cwd, "a.png");
+  await writeFile(image, Buffer.from("89504e470d0a1a0a", "hex"));
+  const failed = await call("delegate", { prompt: "picture", images: [image] });
+  assert.equal(failed.error.code, "IMAGES_UNSUPPORTED");
+  assert.equal(failed.sessionId, null);
+});
+
+test("cursor polling returns only new evidence, always includes approvals and keeps the final verdict", async (t) => {
+  const { call } = await withBridge(t);
+  const waiting = await call("delegate", { prompt: "evidence" });
+  assert.equal(waiting.status, "awaiting_approval");
+  assert.equal(waiting.commands[0].command, "npm test");
+  assert.equal(waiting.commands[0].exitCode, 0);
+  assert.equal(waiting.fileChanges[0].diffPreview[0].after, "b");
+  assert.equal(waiting.tokenUsage.contextUsageRatio, 0.25);
+  assert.equal(waiting.plan[0].content, "Test");
+  const args = { turnId: waiting.turnId, sinceCursor: waiting.cursor };
+  const poll = await call("turn_status", args);
+  assert.equal(poll.response, "");
+  assert.equal(poll.incremental, true);
+  assert.equal(poll.plan, undefined);
+  assert.deepEqual(poll.commands, []);
+  assert.deepEqual(poll.toolCalls, []);
+  const [{ approvalId }] = poll.pendingApprovals;
+  await call("approval_respond", { approvalId, decision: "reject" });
+  const done = await call("turn_status", args);
+  assert.equal(done.status, "completed");
+  assert.equal(done.response, "permission:reject-fixture");
+  assert.equal(done.tokenUsage.totalTokens, 35);
+  assert.equal(done.tokenUsage.used, 50);
+  assert.deepEqual(done.pendingApprovals, []);
+  assert.equal((await call("turn_status", { turnId: waiting.turnId })).response, waiting.response + done.response);
+
+  const long = await call("delegate", { prompt: "long", waitTimeoutMs: 0 });
+  const { turnId } = long;
+  await call("turn_status", { turnId });
+  const truncated = await call("turn_status", { turnId, sinceCursor: long.cursor });
+  assert.equal(truncated.cursorReset, true);
+  assert.equal(truncated.incremental, false);
+  assert.equal(truncated.truncated, true);
+  assert.equal(truncated.response.length, 48000);
+  assert.match(truncated.response, /verdict$/);
+  await call("turn_status", { ...args, turnId }, "INVALID_CURSOR");
+});
+
+test("separate workers survive peer disconnect, overlapping writes and busy forks are rejected", async (t) => {
+  const { call, cwd } = await withBridge(t);
+  const a = path.join(cwd, "a");
+  const b = path.join(cwd, "b");
+  await Promise.all([mkdir(a), mkdir(b)]);
+  const waiting = await call("delegate", { cwd: a, prompt: "approval" });
+  await call("delegate", { cwd: a, prompt: "new", mode: "fork", sessionId: waiting.sessionId }, "SESSION_BUSY");
+  await call("delegate", { cwd, prompt: "new" }, "WORKSPACE_BUSY");
+  await call("delegate", { cwd: b, additionalDirectories: [a], prompt: "new" }, "WORKSPACE_BUSY");
+  const peer = await call("delegate", { cwd: b, prompt: "disconnect" });
+  assert.equal(peer.error.code, "ACP_DISCONNECTED");
+  const list = await call("turn_list", { cwd: a });
+  assert.equal(list.turns.length, 1);
+  assert.equal(list.turns[0].status, "awaiting_approval");
+  const stopped = await call("turn_interrupt", { turnId: waiting.turnId });
+  assert.equal(stopped.status, "interrupted");
+  const wrong = await call("delegate", { cwd: b, mode: "resume", sessionId: waiting.sessionId, prompt: "test" });
+  assert.equal(wrong.error.code, "SESSION_CWD_MISMATCH");
+});
+
+test("interrupt while session/new is stalled closes its own worker immediately", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_STALL_OPEN: "1" });
+  const task = await call("delegate", { prompt: "never sent", waitTimeoutMs: 150 });
+  assert.equal(task.status, "running_in_background");
+  const stopped = await call("turn_interrupt", { turnId: task.turnId, waitTimeoutMs: 1500 });
+  assert.equal(stopped.status, "interrupted");
+  assert.equal(stopped.stopReason, "not_started");
+  assert.equal(stopped.sessionId, null);
+});
+
+test("a protected turn fails closed if the runtime reports a switch out of plan", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_CONFIG_MODE: "1" });
+  const result = await call("delegate", { purpose: "diagnosis", prompt: "unexpected mode change" });
+  assert.equal(result.status, "failed");
+  assert.equal(result.error.code, "MODE_CHANGED");
+  await call("delegate", { mode: "resume", sessionId: result.sessionId, prompt: "edit", executionMode: "auto" }, "PROTECTED_SESSION");
 });

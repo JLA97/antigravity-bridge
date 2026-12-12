@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["acp", "--sandbox"])) process.exit(2);
 
-const sessions = new Map();
+// Each bridge operation now has its own worker. Simulate the official saved
+// session store in the disposable test workspace.
+const sessions = new Map(existsSync(".fixture-sessions") ? JSON.parse(readFileSync(".fixture-sessions", "utf8")) : []);
+const save = () => writeFileSync(".fixture-sessions", JSON.stringify([...sessions]));
 const active = new Map();
 const permissionRequests = new Map();
 const modeIds = process.env.BRIDGE_TEST_AUTO_SUPPORTED === "0"
@@ -23,7 +27,16 @@ const info = (sessionId) => {
   return {
     sessionId,
     modes: { currentModeId: session.mode, availableModes: modes },
-    configOptions: [{ id: "model", category: "model", currentValue: session.model, type: "select" }],
+    configOptions: [
+      { id: "model", category: "model", currentValue: session.model, type: "select",
+        options: ["fixture-default", "known-model"].map((value) => ({ value, name: value })) },
+      { id: "level", category: "thought_level", currentValue: session.effort, type: "select",
+        options: [{ value: session.model === "known-model" ? "high" : "low" }] },
+      ...(process.env.BRIDGE_TEST_CONFIG_MODE ? [{
+        id: "mode", category: "mode", currentValue: session.mode, type: "select",
+        options: modeIds.map((value) => ({ value, name: value })),
+      }] : []),
+    ],
   };
 };
 function finish(sessionId, response, stopReason = "end_turn") {
@@ -34,7 +47,8 @@ function finish(sessionId, response, stopReason = "end_turn") {
     sessions.get(sessionId).messages.push({ role: "agent", text: response });
     text(sessionId, "agent", response);
   }
-  send({ id: turn.id, result: { stopReason } });
+  save();
+  send({ id: turn.id, result: { stopReason, usage: turn.usage } });
 }
 
 const lines = createInterface({ input: process.stdin });
@@ -56,12 +70,23 @@ lines.on("line", (line) => {
   switch (method) {
     case "initialize": return reply({
       protocolVersion: 1, agentInfo: { name: "ACP fixture", version: "test" },
-      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {}, list: {}, additionalDirectories: {} } },
+      agentCapabilities: {
+        loadSession: true, promptCapabilities: { image: !process.env.BRIDGE_TEST_LEGACY },
+        sessionCapabilities: { resume: {}, close: {}, list: {}, additionalDirectories: {},
+          fork: process.env.BRIDGE_TEST_LEGACY ? undefined : {} },
+      },
     });
     case "session/new": {
-      const session = { sessionId: randomUUID(), cwd: params.cwd, title: "Bridge task", mode: initialMode, model: "fixture-default", messages: [] };
+      if (process.env.BRIDGE_TEST_STALL_OPEN) return;
+      if (params.cwd !== process.cwd()) process.exit(4);
+      const session = { sessionId: randomUUID(), cwd: params.cwd, title: "Bridge task", mode: initialMode, model: "fixture-default", effort: "low", messages: [] };
       sessions.set(session.sessionId, session);
       return reply(info(session.sessionId));
+    }
+    case "session/fork": {
+      const child = { ...structuredClone(sessions.get(sessionId)), sessionId: randomUUID(), mode: initialMode };
+      sessions.set(child.sessionId, child);
+      return reply(info(child.sessionId));
     }
     case "session/list":
       return reply({ sessions: [
@@ -72,25 +97,47 @@ lines.on("line", (line) => {
     case "session/resume": {
       if (method === "session/load") {
         for (const entry of sessions.get(sessionId).messages) text(sessionId, entry.role, entry.text);
-      }
+      } else sessions.get(sessionId).mode = initialMode;
       return reply(info(sessionId));
     }
     case "session/set_mode":
       sessions.get(sessionId).mode = params.modeId;
       return reply();
-    case "session/set_config_option":
-      sessions.get(sessionId).model = params.value;
-      return reply();
+    case "session/set_config_option": {
+      const session = sessions.get(sessionId);
+      if (params.configId === "model") {
+        session.model = params.value;
+        session.effort = session.model === "known-model" ? "high" : "low";
+      } else if (params.configId === "mode") session.mode = params.value;
+      else session.effort = params.value;
+      return reply({ configOptions: info(sessionId).configOptions });
+    }
     case "session/close":
       if (active.has(sessionId)) return send({ id, error: { code: -32000, message: "Cannot close an active test turn" } });
       return reply();
     case "session/prompt": {
       const prompt = params.prompt[0].text;
+      if (prompt.endsWith("unexpected mode change")) {
+        update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+        return;
+      }
       if (prompt === "disconnect") process.exit(3);
       const session = sessions.get(sessionId);
       session.messages.push({ role: "user", text: prompt });
       active.set(sessionId, { id });
-      if (prompt === "approval" || prompt === "cancel") {
+      if (prompt === "evidence") {
+        text(sessionId, "agent", "Working…");
+        update(sessionId, { sessionUpdate: "plan", entries: [{ content: "Test", status: "in_progress", priority: "high" }] });
+        update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
+        update(sessionId, { sessionUpdate: "tool_call", toolCallId: "cmd", kind: "execute", rawInput: { command: "npm test" } });
+        update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "cmd", status: "completed", rawOutput: { exitCode: 0, stdout: "passed" } });
+        update(sessionId, { sessionUpdate: "tool_call", toolCallId: "edit", kind: "edit", status: "completed",
+          content: [{ type: "diff", path: "foo", oldText: "a", newText: "b" }] });
+        active.get(sessionId).usage = { inputTokens: 12, outputTokens: 23, totalTokens: 35 };
+      }
+      if (prompt === "long") return finish(sessionId, "a".repeat(64000) + "verdict");
+      if (prompt === "picture") return finish(sessionId, params.prompt.slice(1).map((b) => b.type + "/" + b.mimeType + "/" + b.data.length).join(","));
+      if (["approval", "evidence", "cancel"].some((value) => prompt.endsWith(value))) {
         const toolCall = {
           toolCallId: "edit-fixture", title: "Write output.txt", kind: "edit", status: "pending",
           rawInput: { file: "output.txt", content: "data" },

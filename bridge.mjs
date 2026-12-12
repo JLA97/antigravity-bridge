@@ -22,6 +22,7 @@ Commands
 Options
   --root ABSOLUTE_DIR         Allowed workspace root. Repeatable. Required for serve
   --agy ABSOLUTE_PATH         Official Antigravity executable. Defaults to ANTIGRAVITY_BIN or PATH
+  --state-dir ABSOLUTE_DIR    Private directory for recoverable task metadata (serve only)
   --input JSON                Tool arguments for call (use --stdin to keep them out of shell history)
   --stdin                     Read tool arguments as JSON from stdin
   --help                      Show examples and options
@@ -38,6 +39,7 @@ try {
       root: { type: "string", multiple: true },
       plugin: { type: "boolean" },
       agy: { type: "string" },
+      "state-dir": { type: "string" },
       input: { type: "string" },
       stdin: { type: "boolean" },
       help: { type: "boolean" },
@@ -52,18 +54,21 @@ try {
     if (extra.length || (command !== "call" && (tool || values.input !== undefined || values.stdin))) {
       throw new BridgeError("INVALID_INPUT", "Invalid arguments. Run with --help.");
     }
-    if (values.plugin && (command !== "serve" || values.root || values.agy)) {
+    if (values["state-dir"] && command !== "serve") throw new BridgeError("INVALID_INPUT", "--state-dir requires serve.");
+    if (values.plugin && (command !== "serve" || values.root || values.agy || values["state-dir"])) {
       throw new BridgeError("INVALID_INPUT", "Plugin mode takes its workspace roots and agy path from local settings.");
     }
     const config = values.plugin ? readPluginConfig() : {
       roots: values.root ?? (command === "serve" ? [] : [process.cwd()]),
       binary: values.agy,
+      stateDir: values["state-dir"],
     };
     if (!values.plugin && !config.roots.length) {
       throw new BridgeError("INVALID_INPUT", "Configure at least one --root before starting the MCP server.");
     }
     bridge = new AntigravityBridge({
       ...config, version,
+      reloadConfig: values.plugin ? readPluginConfig : undefined,
       defaultExecutionMode: values.plugin ? "auto" : "default",
     });
     if (command === "serve") {

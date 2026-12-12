@@ -1,0 +1,4 @@
+interface:
+  display_name: "Antigravity Collaboration"
+  short_description: "Delegate reviews and tasks from Codex via ACP"
+  default_prompt: "Use $antigravity-collab to get an independent Antigravity review of my current changes."
