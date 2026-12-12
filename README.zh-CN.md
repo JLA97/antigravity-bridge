@@ -1,0 +1,41 @@
+# Antigravity Bridge
+
+[English](README.md) · **简体中文**
+
+**把这段话发给你的 Agent**
+
+```text
+请在 Codex 里安装 Antigravity Bridge，让 Codex 能把任务交给本机的 Antigravity。
+先检查 Node.js 20+ 和 Codex CLI，再运行 agy acp --help 确认支持 ACP。
+用下面的命令安装并确认插件已启用。已添加插件源时跳过第一条。
+
+codex plugin marketplace add JLA97/antigravity-bridge
+codex plugin add antigravity-bridge@antigravity-bridge
+codex plugin list --marketplace antigravity-bridge
+```
+
+首次使用时，运行 `agy` 登录 Antigravity。然后新开一个 Codex 会话，试试这样说。
+
+> 请 Antigravity 独立审查当前未提交的改动。你再逐条核实，只报告能复现的问题，附上文件名和行号。
+
+## 使用场景
+
+- Codex 修复问题后，请 Antigravity 回到原来的审查会话，**复查修复是否有效**。
+- 测试偶尔失败时，把日志和复现步骤交给 Antigravity **独立排查**，再对照 Codex 的诊断结果。
+- 需要**并行开发**时，让 Antigravity 在独立的 Git worktree 里补回归测试，同时由 Codex 修复缺陷。
+
+## 基本架构
+
+```text
+Codex ←─ MCP ─→ Antigravity Bridge ←─ ACP ─→ agy acp --sandbox
+```
+
+Codex 通过 MCP 把任务和工作目录传给本机的 Node.js 桥接服务。工作目录可以由 Codex 选择，也可以由你直接指定，无需配置白名单。
+
+桥接服务为每轮任务单独启动一个 Antigravity CLI 进程，通过 Agent Client Protocol（ACP）把进度、权限请求和执行结果传回 Codex。
+
+[配置与工具参考](docs/reference.md) · [在 Antigravity 里用 Codex](https://github.com/JLA97/codex-bridge)
+
+## 致谢
+
+感谢 [LINUX DO](https://linux.do/) 社区的朋友们分享多 Agent 协作的实践经验，给了这个项目很多启发。

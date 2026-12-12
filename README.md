@@ -1,131 +1,42 @@
 # Antigravity Bridge
 
-让本机 Codex 把一项任务交给 Google Antigravity，收回进度、权限请求和执行结果。Codex 插件自带本地 stdio MCP，通过官方 `agy acp --sandbox` 运行反重力。需要 Node.js 20+ 和带 ACP 的 Antigravity CLI，本机验证版本为 `1.5.25`。插件包含 [antigravity-collab](skills/antigravity-collab/SKILL.md)，用于独立审查、疑难问题诊断、方案讨论和授权开发。
+**English** · [简体中文](README.zh-CN.md)
 
-## 从 GitHub 安装
+**Send this prompt to your coding agent**
 
-1. 安装 Node.js 20+ 和官方 Antigravity CLI。运行 `agy`，用自己的账户登录。用 `agy acp --help` 检查 ACP 是否可用。
-2. 将这个仓库加入 Codex 的插件源并安装插件。
+```text
+Install Antigravity Bridge in Codex so I can delegate tasks to Antigravity.
+Check for Node.js 20+ and the Codex CLI. Run agy acp --help to verify ACP support.
+Run these commands and confirm the plugin is enabled.
+Skip the first command if the marketplace is already registered.
 
-```sh
 codex plugin marketplace add JLA97/antigravity-bridge
 codex plugin add antigravity-bridge@antigravity-bridge
+codex plugin list --marketplace antigravity-bridge
 ```
 
-3. 在 Codex 中说「让反重力独立审查当前改动，核实后由你修复确实存在的问题，再请它复审」。也可以要求只给诊断或方案。Codex 会话需允许交互确认，例如 `approval_policy = "on-request"`。
+Run `agy` to sign in to Antigravity. Then open a new Codex session and try this prompt.
 
-## 选择工作目录
+> Ask Antigravity to review my uncommitted changes independently. Verify each finding yourself and report only issues you can reproduce, with file names and line numbers.
 
-安装后即可使用，无需配置目录白名单。Codex 会根据任务选择已有的项目、子目录或 Git worktree，并将绝对路径作为 `cwd` 传给反重力。你也可以直接说「让反重力在 `/absolute/path/to/project` 里检查测试入口」。新任务可以切换目录，续接或分叉会话时仍需使用原来的目录。
+## Use cases
 
-需要跨项目协作时，Codex 可以通过 `additionalDirectories` 为本回合添加最多 8 个目录。桥接会检查目录是否存在并解析符号链接。工作区的选择会影响反重力可自动编辑的文件范围，请只委托任务需要的目录。
+- **Recheck a fix** in the original Antigravity review session after Codex updates the patch.
+- **Investigate a flaky test** by giving Antigravity the logs and reproduction steps, then comparing its diagnosis with Codex’s.
+- **Work in parallel** by having Antigravity write regression tests in a separate Git worktree while Codex fixes the bug.
 
-## 可选设置
+## Architecture
 
-需要指定 CLI 路径或调整协作提示时，可以创建 `~/.config/antigravity-bridge/config.json`。两个字段都可省略。
-
-```json
-{
-  "agy": "/absolute/path/to/agy",
-  "collaboration": "on-request"
-}
+```text
+Codex ←─ MCP ─→ Antigravity Bridge ←─ ACP ─→ agy acp --sandbox
 ```
 
-| 字段 | 行为 |
-| --- | --- |
-| `agy` | 当 Codex 找不到 `agy` 时，指定官方 CLI 的绝对路径。下次启动 ACP 进程时生效。 |
-| `collaboration` | 默认 `on-request`。设为 `suggest` 时提示 Codex 在重要改动、疑难故障或架构决策时提议协作。授权后才委托。更改此项需重启 MCP 以重发指令。 |
+Codex sends the task and working directory to the bridge’s local Node.js MCP server. You can specify a project path or let Codex choose one. No directory allowlist is required.
 
-## 升级说明
+The bridge starts a separate Antigravity CLI process for each turn. It uses the Agent Client Protocol (ACP) to relay progress, permission requests, and results back to Codex.
 
-**0.6 起，安装版忽略旧配置中的 `roots` 和 `worktreeParents`。** 即使 `roots` 为空，Codex 也可以选择工作目录。如需固定范围，请使用下方的独立 MCP 和 `--root`。
+[Configuration and tools (Chinese)](docs/reference.md) · [Use Codex in Antigravity](https://github.com/JLA97/codex-bridge)
 
-本地开发可在仓库内用 `codex plugin marketplace add .` 注册源码。安装版使用缓存的副本，更新源码后重新运行 `codex plugin add antigravity-bridge@antigravity-bridge`，再新开 Codex 会话。
+## Acknowledgements
 
-- **0.5** 增加增量轮询、任务列表、重启恢复、独立进程和用量统计。
-- **0.4** 增加分叉、图片、模型发现与执行证据。支持项以本机 ACP 返回值为准。
-- **0.3** 增加协作 Skill、目录检查、审批拒绝同步和审查保护。旧脚本需要给安装版的工作区操作补上 `cwd`，续接也会保留之前记录的执行模式。
-
-## 手工接入 MCP
-
-在源码目录开发或调试时，也可以直接配置 MCP。把 Node、桥接入口和允许委托的项目目录换成实际的绝对路径。每个 `--root` 允许接收该目录内的工作区和附加目录。手工启动时只有单根目录配置可省略 `cwd`。如需恢复任务，可在 `args` 末尾添加 `"--state-dir", "/absolute/private/state"`，请使用专用目录。
-
-```toml
-[mcp_servers.antigravity_bridge]
-command = "/absolute/path/to/node"
-args = [
-  "/absolute/path/to/antigravity-bridge/bridge.mjs",
-  "serve", "--root", "/absolute/path/to/your-project",
-]
-startup_timeout_sec = 20
-tool_timeout_sec = 45
-
-[mcp_servers.antigravity_bridge.tools.antigravity_approval_respond]
-approval_mode = "prompt"
-```
-
-若 Codex 的启动环境找不到 `agy`，在 `args` 结尾追加 `"--agy", "/absolute/path/to/agy"`。也可以把同一配置放到受信任项目的 `.codex/config.toml`。保存后重启 Codex 或新开会话，查看 `/mcp` 工具列表。 [Codex MCP 配置](https://learn.chatgpt.com/docs/extend/mcp)
-
-## 工具
-
-| 工具 | 用法 |
-| --- | --- |
-| `antigravity_capabilities` | 检查本机 ACP 和会话能力。传 `cwd` 检查具体目录。 |
-| `antigravity_session_options` | 打开并关闭一个空会话，不发送提示词。返回模型、模式和思考等级的可选值。可传 `model` 查询该模型的等级。 |
-| `antigravity_session_list` | 按 `cwd` 分页列出保存的 CLI 会话，可在每页按标题或 ID 筛选。 |
-| `antigravity_session_read` | 读取活动回合或通过 ACP 回放已保存会话，附上可用的工具摘要。 |
-| `antigravity_delegate` | 发送任务，支持 `new`、`resume`、`fork`。 |
-| `antigravity_review_start` | 新建独立审查，可针对未提交修改、基准分支、指定提交或自定义范围。 |
-| `antigravity_turn_list` | 按工作目录列出最近的回合和进程重启后可恢复的记录。 |
-| `antigravity_turn_status` | 通过 `turnId` 获取完整快照，或传 `sinceCursor` 增量查看。 |
-| `antigravity_turn_interrupt` | 中断执行并作废待审批请求。 |
-| `antigravity_pending_approvals` | 查看当前进程的待审批操作和一次性选项。 |
-| `antigravity_approval_respond` | 根据用户的决定允许一次或拒绝一次。 |
-
-### 委托和复审
-
-例如将一次独立诊断交给反重力，调用 `antigravity_delegate` 时传入以下参数。
-
-```json
-{
-  "cwd": "/absolute/path/to/your-project",
-  "purpose": "diagnosis",
-  "prompt": "分析偶发的超时，给出可复现步骤、关键代码位置和未验证的假设。",
-  "waitTimeoutMs": 0
-}
-```
-
-- `purpose` 为 `review`、`diagnosis` 或 `design` 时使用 `plan`，提示只分析并拒绝 ACP 发来的权限升级请求。显式选择 `plan` 也会启用这层保护。审查会话的续接和分叉继承保护，实施修改请另开会话。**Plan 不等于操作系统级只读隔离**，反重力已获许可的操作可能不触发审批。
-- `implementation` 是默认用途。安装版新建任务优先使用 `auto`，不可用时回退到 `default`，在 `executionModeFallback` 中注明。手工 MCP 默认 `default`。显式要求的模式、模型和思考等级若不可用会报错。实际值见 `executionMode`、`model` 和 `effort`。
-- `auto` 可自动批准工作区编辑，默认在终端沙箱中执行命令。CLI 1.5.14+ 还可默认读取工作区外文件。用户的许可规则仍然生效。详见[执行模式](https://antigravity.google/docs/cli/modes/)。
-- 同一任务跟进用 `mode: "resume"`，独立探索用 `mode: "fork"`。均需原始 `cwd` 和 `sessionId`。分叉会返回新的 `sessionId` 和 `forkedFromSessionId`。桥接记录缺失或过期且未指定用途和执行模式时，默认采用 `plan`。复审旧版本创建的会话可显式传入 `purpose: "review"`。附加目录 `additionalDirectories` 需重新传入。
-- `images` 接受当前工作目录或本回合附加目录中的绝对路径，最多 4 张，合计 4 MiB，支持 PNG、JPEG、GIF、WebP。桥接会解析实际路径再检查范围，通过 ACP 发送图片内容。审查工具也接受图片、模型和思考等级。
-- 每个回合使用独立的 `agy acp --sandbox` 进程。当前 MCP 实例会阻止同一会话并发操作及重叠目录中的并行写任务。分叉共享文件。并行开发应使用不同 worktree。跨 MCP 实例的会话锁由官方运行时管理。详见[官方 ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)。
-
-### 进度、审批与恢复
-
-传 `waitTimeoutMs: 0` 可立即取回 `turnId`，此时 `sessionId` 可能仍为空。轮询时将上一份结果的 `cursor` 传给同一回合的 `sinceCursor`。当 `incremental` 为真时追加 `response`，按 `toolCallId` 更新工具、命令和文件变更。若有新 `plan` 则替换旧计划。审批始终使用最新完整列表。若 `cursorReset` 为真，丢弃旧视图。省略游标可重新获取完整快照。保留最近 48 个工具调用和回复末尾 48,000 个字符，截断时标记 `truncated`。
-
-`commands`、`fileChanges`、`diffPreview` 和 `tokenUsage` 只使用 ACP 报告的数据。差异预览包括截短的修改前后文本。用量缺失时返回 `null`，有上下文用量时返回 `used`、`size` 和 `contextUsageRatio`。执行结果仍需结合代码、实际 diff 和测试核实。
-
-`running_in_background` 表示仍在执行，`awaiting_approval` 表示等待决定。安装版确认表单中明确拒绝或提交未勾选的确认框会向 ACP 发送拒绝。关闭表单或超时会保留请求。返回的 `decisionSent` 只表示已发出决定，继续轮询至 `completed`、`incomplete`、`failed` 或 `interrupted`。
-
-插件默认在 `~/.config/antigravity-bridge/state/` 保存最近 128 条任务元数据，包含目录、ID、模式、用途、时间及状态。该目录在 POSIX 上需为私有目录（0700），记录以 0600 原子写入。桥接不保存提示词、回复、图片、工具输出或审批内容。Antigravity 仍按自身设置保存历史。手工 MCP 默认只在内存中保留回合。
-
-重启后通过 `antigravity_turn_list` 找回 `sessionId`。带 `recovered: true` 的记录只含元数据，之前未确认完成的任务标为 `detached`。旧进程的审批和运行连接无法接管。先用 `antigravity_session_read` 核实进度，再决定是否续接，桥接不会自动重放写操作。
-
-## 服务条款
-
-Google Antigravity 附加条款第 6 条允许把原样的官方运行时通过 ACP 接入第三方应用，或作为另一个 agent 的工具。桥接只启动官方 CLI，请求和会话由该运行时处理。登录、账户配额、权限规则和数据设置继续由 Antigravity 管理。仅委托你有权处理、且可以按账户适用条款提交给反重力的任务和文件。 [Antigravity 附加条款](https://antigravity.google/terms/)
-
-## 本地验证
-
-```sh
-node bridge.mjs --help
-node bridge.mjs doctor --root /absolute/path/to/your-project
-npm test
-ANTIGRAVITY_BRIDGE_LIVE=1 npm run test:live
-ANTIGRAVITY_BRIDGE_LIVE=1 ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local npm run test:live
-```
-
-离线测试使用模拟的 ACP 进程。实时测试通过实际的 `codex app-server` 加载 MCP，在临时目录执行文件任务、核对权限请求、阅读会话历史并续接。设置 `ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local` 会在临时 Codex 主目录安装当前源码，额外验证 Skill 发现、表单、模型查询和支持时的会话分叉。实时测试使用当前机器已登录的 Antigravity，因而需要访问它的本地会话缓存和服务。
+Thanks to the [LINUX DO](https://linux.do/) community for sharing the ways you work with multiple coding agents. Your examples helped shape this project.
