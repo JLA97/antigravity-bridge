@@ -10,10 +10,10 @@ import { startRpc } from "./rpc-client.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = fileURLToPath(new URL("./fixture-agy.mjs", import.meta.url));
 
-async function startPlugin(t, { configure, handleRequest, supportsForm = false, supportsAuto = true, reuse } = {}) {
+async function startPlugin(t, { configure, collaboration, handleRequest, supportsForm = false, supportsAuto = true, reuse } = {}) {
   const cwd = reuse ?? await realpath(await mkdtemp(path.join(os.tmpdir(), "antigravity-plugin-test-")));
   const configPath = path.join(cwd, "config.json");
-  if (configure) await writeFile(configPath, JSON.stringify({ agy: fixture }));
+  if (configure || collaboration !== undefined) await writeFile(configPath, JSON.stringify({ agy: fixture, collaboration }));
 
   const manifest = JSON.parse(await readFile(path.join(root, "mcp.json")));
   const entry = manifest.mcpServers.antigravity_bridge;
@@ -31,14 +31,14 @@ async function startPlugin(t, { configure, handleRequest, supportsForm = false, 
     await rpc.stop();
     if (!reuse) await rm(cwd, { recursive: true, force: true });
   });
-  await rpc.request("initialize", {
+  const { instructions } = await rpc.request("initialize", {
     protocolVersion: "2025-11-25", capabilities: supportsForm ? { elicitation: { form: {} } } : {},
     clientInfo: { name: "plugin test", version: "1" },
   });
   rpc.notify("notifications/initialized");
 
   return {
-    cwd, configPath, rpc,
+    cwd, configPath, rpc, instructions,
     async call(tool, args = {}, error) {
       if (["delegate", "review_start", "session_list", "turn_list"].includes(tool)) args = { cwd, ...args };
       const result = await rpc.request("tools/call", { name: "antigravity_" + tool, arguments: args }, 6_000);
@@ -67,6 +67,17 @@ test("the marketplace plugin can probe ACP and delegate without a config file", 
   const task = await call("delegate", { cwd, prompt: "task" });
   assert.equal(task.status, "completed");
   assert.equal(task.cwd, cwd);
+});
+
+test("plugin suggests collaboration by default and honors an explicit on-request setting", async (t) => {
+  for (const options of [{}, { configure: true }, { collaboration: "suggest" }]) {
+    const { instructions } = await startPlugin(t, options);
+    assert.match(instructions, /Offer an independent review/);
+    assert.match(instructions, /Delegate only with user authorization/);
+  }
+  const { instructions } = await startPlugin(t, { collaboration: "on-request" });
+  assert.doesNotMatch(instructions, /Offer an independent review/);
+  assert.match(instructions, /Delegate only when the user requests or has authorized it/);
 });
 
 test("installed plugin uses auto for new tasks and preserves an explicit mode on resume", async (t) => {

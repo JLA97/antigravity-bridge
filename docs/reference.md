@@ -30,14 +30,14 @@ codex plugin list --marketplace antigravity-bridge
 ```json
 {
   "agy": "/absolute/path/to/agy",
-  "collaboration": "on-request"
+  "collaboration": "suggest"
 }
 ```
 
 | 字段 | 行为 |
 | --- | --- |
 | `agy` | 当 Codex 找不到 `agy` 时，指定官方 CLI 的绝对路径。下次启动 ACP 进程时生效。 |
-| `collaboration` | 默认 `on-request`。设为 `suggest` 时提示 Codex 在重要改动、疑难故障或架构决策时提议协作。授权后才委托。更改此项需重启 MCP 以重发指令。 |
+| `collaboration` | 默认 `suggest`，提示 Codex 在高风险改动、疑难故障或重要架构决策时主动提议协作。设为 `on-request` 可关闭主动提议。两种模式均需用户授权后才委托。更改此项后请新开 Codex 会话或重启 MCP 服务。 |
 
 ## 升级说明
 
