@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -14,7 +13,7 @@ const fixture = fileURLToPath(new URL("./fixture-agy.mjs", import.meta.url));
 async function startPlugin(t, { configure, handleRequest, supportsForm = false, supportsAuto = true, reuse } = {}) {
   const cwd = reuse ?? await realpath(await mkdtemp(path.join(os.tmpdir(), "antigravity-plugin-test-")));
   const configPath = path.join(cwd, "config.json");
-  if (configure) await writeFile(configPath, JSON.stringify({ roots: [cwd], agy: fixture }));
+  if (configure) await writeFile(configPath, JSON.stringify({ agy: fixture }));
 
   const manifest = JSON.parse(await readFile(path.join(root, "mcp.json")));
   const entry = manifest.mcpServers.antigravity_bridge;
@@ -23,7 +22,7 @@ async function startPlugin(t, { configure, handleRequest, supportsForm = false, 
   const rpc = startRpc(entry.command, entry.args.map(expand), {
     cwd: expand(entry.cwd),
     env: {
-      ...process.env, ANTIGRAVITY_BRIDGE_CONFIG: configPath,
+      ...process.env, ANTIGRAVITY_BRIDGE_CONFIG: configPath, ANTIGRAVITY_BIN: fixture,
       BRIDGE_TEST_INITIAL_MODE: "default", BRIDGE_TEST_AUTO_SUPPORTED: supportsAuto ? "1" : "0",
     },
     handleRequest,
@@ -51,7 +50,7 @@ async function startPlugin(t, { configure, handleRequest, supportsForm = false, 
   };
 }
 
-test("plugin packaging resolves the public marketplace and starts without workspace grants", async (t) => {
+test("the marketplace plugin can probe ACP and delegate without a config file", async (t) => {
   const marketplace = JSON.parse(await readFile(path.join(root, ".agents/plugins/marketplace.json")));
   const [{ name, source }] = marketplace.plugins;
   const manifest = JSON.parse(await readFile(path.join(root, source.path, "plugin.json")));
@@ -59,12 +58,15 @@ test("plugin packaging resolves the public marketplace and starts without worksp
   const { version } = JSON.parse(await readFile(path.join(root, "package.json")));
   assert.equal(manifest.version, version);
   assert.equal(manifest.extensions["com.openai"].requires_local_executor, true);
-  const { call, cwd, configPath } = await startPlugin(t);
-  const empty = await call("capabilities");
-  assert.equal(empty.configured, false);
-  assert.equal(empty.configPath, configPath);
-  assert.deepEqual(empty.roots, []);
-  await call("delegate", { prompt: "no granted workspace", cwd }, "ROOTS_NOT_CONFIGURED");
+  const { call, cwd } = await startPlugin(t);
+  const capabilities = await call("capabilities");
+  assert.equal(capabilities.configured, true);
+  assert.equal(capabilities.requiresCwd, true);
+  assert.equal(capabilities.roots, undefined);
+  assert.equal(capabilities.protocolVersion, 1);
+  const task = await call("delegate", { cwd, prompt: "task" });
+  assert.equal(task.status, "completed");
+  assert.equal(task.cwd, cwd);
 });
 
 test("installed plugin uses auto for new tasks and preserves an explicit mode on resume", async (t) => {
@@ -165,50 +167,55 @@ test("a late form response cannot approve an interrupted task", async (t) => {
   await late;
 });
 
-test("plugin requires an explicit cwd, reloads root changes and tolerates removed worktrees", async (t) => {
+test("plugin requires an explicit, existing absolute directory for workspace operations", async (t) => {
   const { call, cwd, configPath, rpc } = await startPlugin(t);
   const { tools } = await rpc.request("tools/list");
-  assert.ok(tools.find((tool) => tool.name === "antigravity_delegate").inputSchema.required.includes("cwd"));
-  const project = path.join(cwd, "project");
-  const stale = path.join(cwd, "deleted");
-  await mkdir(project);
-  await writeFile(configPath, JSON.stringify({ roots: [stale, project], agy: fixture }));
-  const checked = await call("capabilities", { cwd: project });
-  assert.deepEqual(checked.roots, [project]);
-  assert.deepEqual(checked.unavailableRoots, [stale]);
-  await call("delegate", { cwd: undefined, prompt: "wrong" }, "CWD_REQUIRED");
-  await call("delegate", { cwd, prompt: "wrong" }, "CWD_OUTSIDE_ROOTS");
-  const task = await call("delegate", { cwd: project, prompt: "task" });
-  assert.equal(task.cwd, project);
-  await writeFile(configPath, JSON.stringify({ roots: [], agy: fixture }));
-  await call("delegate", { cwd: project, prompt: "new" }, "ROOTS_NOT_CONFIGURED");
-  await call("turn_status", { turnId: task.turnId }, "ROOTS_NOT_CONFIGURED");
+  for (const { name, inputSchema } of tools) {
+    if (inputSchema.properties.cwd) assert.equal(inputSchema.required.includes("cwd"), name !== "antigravity_capabilities");
+  }
+  await writeFile(configPath, "{}");
+  await call("delegate", { cwd: undefined, prompt: "missing" }, "CWD_REQUIRED");
+  for (const invalid of [".", path.join(cwd, "missing"), configPath]) {
+    await call("capabilities", { cwd: invalid }, "INVALID_CWD");
+    await call("delegate", { cwd: invalid, prompt: "invalid" }, "INVALID_CWD");
+    await call("delegate", { additionalDirectories: [invalid], prompt: "invalid" }, "INVALID_CWD");
+  }
 });
 
-test("worktree parents allow only registered checkouts of a trusted main repository", async (t) => {
+test("Codex can switch projects and attach unrelated directories despite legacy plugin settings", async (t) => {
   const { call, cwd, configPath } = await startPlugin(t);
-  const main = path.join(cwd, "main");
-  const parent = path.join(cwd, "checkouts");
-  const linked = path.join(parent, "linked project");
-  const other = path.join(parent, "unrelated");
-  await mkdir(linked, { recursive: true });
-  await mkdir(other);
-  execFileSync("git", ["init", "--quiet", main]);
-  // Model a Git registration without checking out this repository or touching the user's worktrees.
-  const metadata = path.join(main, ".git", "worktrees", "test");
-  await mkdir(metadata, { recursive: true });
-  await writeFile(path.join(metadata, "HEAD"), "ref: refs/heads/feature\n");
-  await writeFile(path.join(metadata, "commondir"), "../..\n");
-  await writeFile(path.join(metadata, "gitdir"), path.join(linked, ".git") + "\n");
-  for (const target of [linked, other]) await writeFile(path.join(target, ".git"), "gitdir: " + metadata + "\n");
-  const config = { roots: [main], agy: fixture };
-  await writeFile(configPath, JSON.stringify(config));
-  await call("capabilities", { cwd: linked }, "CWD_OUTSIDE_ROOTS");
-  await writeFile(configPath, JSON.stringify({ ...config, worktreeParents: [parent] }));
-  assert.equal((await call("capabilities", { cwd: linked })).cwd, linked);
-  await call("capabilities", { cwd: other }, "CWD_OUTSIDE_ROOTS");
-  await writeFile(path.join(linked, ".git"), "gitdir: /some/unregistered/repository\n");
-  await call("capabilities", { cwd: linked }, "CWD_OUTSIDE_ROOTS");
+  const old = path.join(cwd, "old");
+  const project = path.join(cwd, "current project");
+  const other = path.join(cwd, "other");
+  const alias = path.join(cwd, "alias");
+  await Promise.all([mkdir(old), mkdir(project), mkdir(other)]);
+  await symlink(other, alias, "dir");
+  await writeFile(configPath, JSON.stringify({ roots: [old], worktreeParents: [path.join(cwd, "gone")] }));
+  assert.equal((await call("capabilities", { cwd: project })).cwd, project);
+  const first = await call("delegate", { cwd: project, additionalDirectories: [other, alias], prompt: "workspace" });
+  assert.equal(first.status, "completed");
+  assert.deepEqual(JSON.parse(first.response), { cwd: project, additionalDirectories: [other] });
+  assert.equal((await call("turn_status", { turnId: first.turnId })).cwd, project);
+  await writeFile(configPath, JSON.stringify({ roots: [] }));
+  const second = await call("review_start", { cwd: alias });
+  assert.equal(second.status, "completed");
+  assert.equal(second.cwd, other);
+  const list = await call("session_list", { cwd: other });
+  assert.deepEqual(list.sessions.map((entry) => entry.sessionId), [second.sessionId]);
+  const wrong = await call("delegate", { mode: "resume", cwd: other, sessionId: first.sessionId, prompt: "wrong" });
+  assert.equal(wrong.error.code, "SESSION_CWD_MISMATCH");
+});
+
+test("optional plugin settings still validate and the executable can change without a restart", async (t) => {
+  const { call, cwd, configPath } = await startPlugin(t);
+  for (const invalid of [null, [], { agy: "relative" }, { collaboration: "unknown" }]) {
+    await writeFile(configPath, JSON.stringify(invalid));
+    await call("capabilities", { cwd }, "PLUGIN_CONFIG_INVALID");
+  }
+  await writeFile(configPath, JSON.stringify({ agy: path.join(cwd, "missing") }));
+  await call("capabilities", { cwd }, "AGY_NOT_FOUND");
+  await writeFile(configPath, JSON.stringify({ agy: fixture }));
+  assert.equal((await call("capabilities", { cwd })).agent.name, "ACP fixture");
 });
 
 test("restart recovers metadata and review policy, without saving prompts or resurrecting pending operations", async (t) => {
@@ -241,8 +248,8 @@ test("restart recovers metadata and review policy, without saving prompts or res
   await next.call("turn_interrupt", { turnId: live.turnId });
 });
 
-test("a removed additional workspace blocks outstanding approvals, but the task can still be stopped", async (t) => {
-  const { call, cwd, configPath } = await startPlugin(t, {
+test("a deleted additional workspace blocks outstanding approvals, but the task can still be stopped", async (t) => {
+  const { call, cwd } = await startPlugin(t, {
     configure: true, supportsForm: true,
     handleRequest: () => ({ action: "accept", content: { confirm: true } }),
   });
@@ -250,10 +257,10 @@ test("a removed additional workspace blocks outstanding approvals, but the task 
   const b = path.join(cwd, "b");
   await Promise.all([mkdir(a), mkdir(b)]);
   const turn = await call("delegate", { cwd: a, prompt: "approval", additionalDirectories: [b] });
-  await writeFile(configPath, JSON.stringify({ roots: [a], agy: fixture }));
+  await rmdir(b);
   const { approvalId } = turn.pendingApprovals[0];
-  await call("approval_respond", { approvalId, decision: "approve" }, "CWD_OUTSIDE_ROOTS");
-  await call("turn_status", { turnId: turn.turnId }, "CWD_OUTSIDE_ROOTS");
+  await call("approval_respond", { approvalId, decision: "approve" }, "INVALID_CWD");
+  await call("turn_status", { turnId: turn.turnId }, "INVALID_CWD");
   const stopped = await call("turn_interrupt", { turnId: turn.turnId });
   assert.equal(stopped.status, "interrupted");
 });

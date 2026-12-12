@@ -12,31 +12,39 @@ codex plugin marketplace add JLA97/antigravity-bridge
 codex plugin add antigravity-bridge@antigravity-bridge
 ```
 
-3. 创建 `~/.config/antigravity-bridge/config.json`。把 `roots` 填成你允许反重力接手的项目的绝对路径。
+3. 在 Codex 中说「让反重力独立审查当前改动，核实后由你修复确实存在的问题，再请它复审」。也可以要求只给诊断或方案。Codex 会话需允许交互确认，例如 `approval_policy = "on-request"`。
+
+## 选择工作目录
+
+安装后即可使用，无需配置目录白名单。Codex 会根据任务选择已有的项目、子目录或 Git worktree，并将绝对路径作为 `cwd` 传给反重力。你也可以直接说「让反重力在 `/absolute/path/to/project` 里检查测试入口」。新任务可以切换目录，续接或分叉会话时仍需使用原来的目录。
+
+需要跨项目协作时，Codex 可以通过 `additionalDirectories` 为本回合添加最多 8 个目录。桥接会检查目录是否存在并解析符号链接。工作区的选择会影响反重力可自动编辑的文件范围，请只委托任务需要的目录。
+
+## 可选设置
+
+需要指定 CLI 路径或调整协作提示时，可以创建 `~/.config/antigravity-bridge/config.json`。两个字段都可省略。
 
 ```json
 {
-  "roots": ["/absolute/path/to/your-project"]
+  "agy": "/absolute/path/to/agy",
+  "collaboration": "on-request"
 }
 ```
 
-也可以设置以下可选字段。
-
 | 字段 | 行为 |
 | --- | --- |
-| `agy` | 当 Codex 找不到 `agy` 时，指定官方 CLI 的绝对路径。 |
-| `worktreeParents` | 插件可检查的额外 worktree 父目录数组，例如 `["/Users/me/.codex/worktrees"]`。仅接受 `roots` 中主仓库通过 Git 登记的关联工作树和其子目录。需要可调用的 Git。 |
+| `agy` | 当 Codex 找不到 `agy` 时，指定官方 CLI 的绝对路径。下次启动 ACP 进程时生效。 |
 | `collaboration` | 默认 `on-request`。设为 `suggest` 时提示 Codex 在重要改动、疑难故障或架构决策时提议协作。授权后才委托。更改此项需重启 MCP 以重发指令。 |
 
-目录和 CLI 设置在后续工作区请求时重读。已启动的进程不会因删除授权而停止，需要单独中断。不可用目录列在 `unavailableRoots`，不影响其他有效项目。插件要求显式传入项目的绝对 `cwd`。先用 `antigravity_capabilities` 传入该路径检查授权。只授权你愿意委托的项目。
+## 升级说明
 
-4. 在 Codex 中说「让反重力独立审查当前改动，核实后由你修复确实存在的问题，再请它复审」。也可以要求只给诊断或方案。Codex 会话需允许交互确认，例如 `approval_policy = "on-request"`。
+**0.6 起，安装版忽略旧配置中的 `roots` 和 `worktreeParents`。** 即使 `roots` 为空，Codex 也可以选择工作目录。如需固定范围，请使用下方的独立 MCP 和 `--root`。
 
-## 从 0.2 升级
+本地开发可在仓库内用 `codex plugin marketplace add .` 注册源码。安装版使用缓存的副本，更新源码后重新运行 `codex plugin add antigravity-bridge@antigravity-bridge`，再新开 Codex 会话。
 
-- **0.3** 增加协作 Skill、目录检查、审批拒绝同步和审查保护。旧脚本需要给安装版的工作区操作补上 `cwd`，续接也会保留之前记录的执行模式。
+- **0.5** 增加增量轮询、任务列表、重启恢复、独立进程和用量统计。
 - **0.4** 增加分叉、图片、模型发现与执行证据。支持项以本机 ACP 返回值为准。
-- **0.5** 增加增量轮询、任务列表、重启恢复、独立进程和用量统计。本地开发可在仓库内用 `codex plugin marketplace add .` 注册源码，再安装插件。安装版使用缓存的副本，更新后需重新安装并新开 Codex 会话。
+- **0.3** 增加协作 Skill、目录检查、审批拒绝同步和审查保护。旧脚本需要给安装版的工作区操作补上 `cwd`，续接也会保留之前记录的执行模式。
 
 ## 手工接入 MCP
 
@@ -62,7 +70,7 @@ approval_mode = "prompt"
 
 | 工具 | 用法 |
 | --- | --- |
-| `antigravity_capabilities` | 检查本机 ACP、授权目录和会话能力。传 `cwd` 检查具体目录。 |
+| `antigravity_capabilities` | 检查本机 ACP 和会话能力。传 `cwd` 检查具体目录。 |
 | `antigravity_session_options` | 打开并关闭一个空会话，不发送提示词。返回模型、模式和思考等级的可选值。可传 `model` 查询该模型的等级。 |
 | `antigravity_session_list` | 按 `cwd` 分页列出保存的 CLI 会话，可在每页按标题或 ID 筛选。 |
 | `antigravity_session_read` | 读取活动回合或通过 ACP 回放已保存会话，附上可用的工具摘要。 |
@@ -89,7 +97,7 @@ approval_mode = "prompt"
 
 - `purpose` 为 `review`、`diagnosis` 或 `design` 时使用 `plan`，提示只分析并拒绝 ACP 发来的权限升级请求。显式选择 `plan` 也会启用这层保护。审查会话的续接和分叉继承保护，实施修改请另开会话。**Plan 不等于操作系统级只读隔离**，反重力已获许可的操作可能不触发审批。
 - `implementation` 是默认用途。安装版新建任务优先使用 `auto`，不可用时回退到 `default`，在 `executionModeFallback` 中注明。手工 MCP 默认 `default`。显式要求的模式、模型和思考等级若不可用会报错。实际值见 `executionMode`、`model` 和 `effort`。
-- `auto` 可自动批准工作区编辑，默认在终端沙箱中执行命令。CLI 1.5.14+ 还可默认读取工作区外文件。桥接的目录授权限制会话入口和附件路径，不能限制官方运行时的全部文件访问。用户的许可规则仍然生效。详见[执行模式](https://antigravity.google/docs/cli/modes/)。
+- `auto` 可自动批准工作区编辑，默认在终端沙箱中执行命令。CLI 1.5.14+ 还可默认读取工作区外文件。用户的许可规则仍然生效。详见[执行模式](https://antigravity.google/docs/cli/modes/)。
 - 同一任务跟进用 `mode: "resume"`，独立探索用 `mode: "fork"`。均需原始 `cwd` 和 `sessionId`。分叉会返回新的 `sessionId` 和 `forkedFromSessionId`。桥接记录缺失或过期且未指定用途和执行模式时，默认采用 `plan`。复审旧版本创建的会话可显式传入 `purpose: "review"`。附加目录 `additionalDirectories` 需重新传入。
 - `images` 接受当前工作目录或本回合附加目录中的绝对路径，最多 4 张，合计 4 MiB，支持 PNG、JPEG、GIF、WebP。桥接会解析实际路径再检查范围，通过 ACP 发送图片内容。审查工具也接受图片、模型和思考等级。
 - 每个回合使用独立的 `agy acp --sandbox` 进程。当前 MCP 实例会阻止同一会话并发操作及重叠目录中的并行写任务。分叉共享文件。并行开发应使用不同 worktree。跨 MCP 实例的会话锁由官方运行时管理。详见[官方 ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)。
@@ -102,7 +110,7 @@ approval_mode = "prompt"
 
 `running_in_background` 表示仍在执行，`awaiting_approval` 表示等待决定。安装版确认表单中明确拒绝或提交未勾选的确认框会向 ACP 发送拒绝。关闭表单或超时会保留请求。返回的 `decisionSent` 只表示已发出决定，继续轮询至 `completed`、`incomplete`、`failed` 或 `interrupted`。
 
-插件在配置文件旁的 `state/` 保存最近 128 条任务元数据，包含目录、ID、模式、用途、时间及状态。该目录在 POSIX 上需为私有目录（0700），记录以 0600 原子写入。桥接不保存提示词、回复、图片、工具输出或审批内容。Antigravity 仍按自身设置保存历史。手工 MCP 默认只在内存中保留回合。
+插件默认在 `~/.config/antigravity-bridge/state/` 保存最近 128 条任务元数据，包含目录、ID、模式、用途、时间及状态。该目录在 POSIX 上需为私有目录（0700），记录以 0600 原子写入。桥接不保存提示词、回复、图片、工具输出或审批内容。Antigravity 仍按自身设置保存历史。手工 MCP 默认只在内存中保留回合。
 
 重启后通过 `antigravity_turn_list` 找回 `sessionId`。带 `recovered: true` 的记录只含元数据，之前未确认完成的任务标为 `detached`。旧进程的审批和运行连接无法接管。先用 `antigravity_session_read` 核实进度，再决定是否续接，桥接不会自动重放写操作。
 

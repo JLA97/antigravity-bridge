@@ -11,15 +11,13 @@ import { startRpc } from "./rpc-client.mjs";
 const launcher = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
 const codex = process.env.ANTIGRAVITY_BRIDGE_CODEX_BIN || "codex";
 
-// Exercise the checkout's actual plugin and skill without granting the user's
-// regular plugin access to temporary directories or changing their marketplace.
+// Exercise the checkout's plugin and skill without changing the user's marketplace or state.
 async function installLocalPlugin(t, cwd) {
   const home = await mkdtemp(path.join(os.tmpdir(), "bridge-codex-home-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const source = path.join(home, "marketplace");
   await mkdir(source);
   const configPath = path.join(home, "bridge-config.json");
-  await writeFile(configPath, JSON.stringify({ roots: [cwd] }));
   for (const entry of ["plugin.json", ".agents/plugins", "package.json", "lib", "skills", "bridge.mjs"]) {
     await cp(path.join(path.dirname(launcher), entry), path.join(source, entry), { recursive: true });
   }

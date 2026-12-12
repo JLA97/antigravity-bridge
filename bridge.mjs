@@ -20,7 +20,8 @@ Commands
   call TOOL                   Run a one-shot capabilities, session list, or session read tool
 
 Options
-  --root ABSOLUTE_DIR         Allowed workspace root. Repeatable. Required for serve
+  --root ABSOLUTE_DIR         Allowed workspace root. Repeatable. Required for standalone serve
+  --plugin                    Use Codex plugin settings and a per-request working directory (serve only)
   --agy ABSOLUTE_PATH         Official Antigravity executable. Defaults to ANTIGRAVITY_BIN or PATH
   --state-dir ABSOLUTE_DIR    Private directory for recoverable task metadata (serve only)
   --input JSON                Tool arguments for call (use --stdin to keep them out of shell history)
@@ -56,7 +57,7 @@ try {
     }
     if (values["state-dir"] && command !== "serve") throw new BridgeError("INVALID_INPUT", "--state-dir requires serve.");
     if (values.plugin && (command !== "serve" || values.root || values.agy || values["state-dir"])) {
-      throw new BridgeError("INVALID_INPUT", "Plugin mode takes its workspace roots and agy path from local settings.");
+      throw new BridgeError("INVALID_INPUT", "Use serve --plugin without --root, --agy or --state-dir.");
     }
     const config = values.plugin ? readPluginConfig() : {
       roots: values.root ?? (command === "serve" ? [] : [process.cwd()]),

@@ -79,7 +79,10 @@ lines.on("line", (line) => {
     case "session/new": {
       if (process.env.BRIDGE_TEST_STALL_OPEN) return;
       if (params.cwd !== process.cwd()) process.exit(4);
-      const session = { sessionId: randomUUID(), cwd: params.cwd, title: "Bridge task", mode: initialMode, model: "fixture-default", effort: "low", messages: [] };
+      const session = {
+        sessionId: randomUUID(), cwd: params.cwd, additionalDirectories: params.additionalDirectories,
+        title: "Bridge task", mode: initialMode, model: "fixture-default", effort: "low", messages: [],
+      };
       sessions.set(session.sessionId, session);
       return reply(info(session.sessionId));
     }
@@ -125,6 +128,7 @@ lines.on("line", (line) => {
       const session = sessions.get(sessionId);
       session.messages.push({ role: "user", text: prompt });
       active.set(sessionId, { id });
+      if (prompt === "workspace") return finish(sessionId, JSON.stringify({ cwd: process.cwd(), additionalDirectories: session.additionalDirectories }));
       if (prompt === "evidence") {
         text(sessionId, "agent", "Working…");
         update(sessionId, { sessionUpdate: "plan", entries: [{ content: "Test", status: "in_progress", priority: "high" }] });
