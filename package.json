@@ -1,6 +1,6 @@
 {
   "name": "antigravity-bridge",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Local MCP bridge from Codex to the official Antigravity ACP server",

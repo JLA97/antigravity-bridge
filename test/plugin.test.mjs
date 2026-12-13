@@ -73,11 +73,15 @@ test("plugin suggests collaboration by default and honors an explicit on-request
   for (const options of [{}, { configure: true }, { collaboration: "suggest" }]) {
     const { instructions } = await startPlugin(t, options);
     assert.match(instructions, /Offer an independent review/);
+    assert.match(instructions, /two inconclusive investigations/);
+    assert.match(instructions, /before major decisions/);
+    assert.match(instructions, /do not repeat a declined offer/);
     assert.match(instructions, /Delegate only with user authorization/);
   }
   const { instructions } = await startPlugin(t, { collaboration: "on-request" });
   assert.doesNotMatch(instructions, /Offer an independent review/);
   assert.match(instructions, /Delegate only when the user requests or has authorized it/);
+  assert.match(instructions, /Withhold your theory/);
 });
 
 test("installed plugin uses auto for new tasks and preserves an explicit mode on resume", async (t) => {
@@ -141,6 +145,7 @@ test("a plugin host without confirmation support can reject a request or cancel 
   await call("approval_respond", { approvalId, decision: "approve" }, "CONFIRMATION_UNAVAILABLE");
   const rejected = await call("approval_respond", { approvalId, decision: "reject" });
   assert.equal(rejected.response, "permission:reject-fixture");
+  assert.equal(rejected.lastDeniedPermission.reason, "user_rejected");
 });
 
 test("explicit decline or unchecked confirmation rejects the ACP operation exactly once", async (t) => {
@@ -257,6 +262,18 @@ test("restart recovers metadata and review policy, without saving prompts or res
   assert.deepEqual(lost.pendingApprovals, []);
   await third.call("approval_respond", { decision: "reject", approvalId: live.pendingApprovals[0].approvalId }, "APPROVAL_NOT_FOUND");
   await next.call("turn_interrupt", { turnId: live.turnId });
+});
+
+test("empty review metadata survives a restart without saving the review text", async (t) => {
+  const first = await startPlugin(t);
+  const review = await first.call("review_start", { instructions: "private scope with empty answer" });
+  await first.rpc.stop();
+  const next = await startPlugin(t, { reuse: first.cwd });
+  const recovered = await next.call("turn_status", { turnId: review.turnId });
+  assert.equal(recovered.status, "incomplete");
+  assert.equal(recovered.stopReason, "end_turn");
+  assert.equal(recovered.incompleteReason, "empty_response");
+  assert.ok(!JSON.stringify(recovered).includes("private scope"));
 });
 
 test("a deleted additional workspace blocks outstanding approvals, but the task can still be stopped", async (t) => {

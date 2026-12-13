@@ -21,6 +21,8 @@ Run `agy` to sign in to Antigravity. Then open a new Codex session and try this 
 
 ## Use cases
 
+By default, the plugin prompts Codex to suggest collaboration after risky changes, after two rounds of troubleshooting without progress, or before a major design decision. Delegation requires your authorization. Set `collaboration` to `on-request` to turn off suggestions.
+
 - **Recheck a fix** in the original Antigravity review session after Codex updates the patch.
 - **Investigate a flaky test** by giving Antigravity the logs and reproduction steps, then comparing its diagnosis with Codex’s.
 - **Work in parallel** by having Antigravity write regression tests in a separate Git worktree while Codex fixes the bug.
@@ -33,7 +35,7 @@ Codex ←─ MCP ─→ Antigravity Bridge ←─ ACP ─→ agy acp --sandbox
 
 Codex sends the task and working directory to the bridge’s local Node.js MCP server. You can specify a project path or let Codex choose one. No directory allowlist is required.
 
-The bridge starts a separate Antigravity CLI process for each turn. It uses the Agent Client Protocol (ACP) to relay progress, permission requests, and results back to Codex.
+The bridge starts a separate Antigravity CLI process for each turn. It uses the Agent Client Protocol (ACP) to relay progress, permission requests, and results back to Codex. For reviews and advice, Codex requests an independent assessment and checks the evidence before reporting back.
 
 [Configuration and tools (Chinese)](docs/reference.md) · [Use Codex in Antigravity](https://github.com/JLA97/codex-bridge)
 

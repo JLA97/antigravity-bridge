@@ -1,22 +1,32 @@
 ---
 name: antigravity-collab
-description: Coordinate Antigravity (反重力, agy) from Codex for authorized delegation, independent code review, second-opinion diagnosis, design discussion, or follow-up on a saved Antigravity session. Use when requested or when the user has enabled this collaboration for the project.
+description: Coordinate Antigravity (反重力, agy) from Codex for independent review, diagnosis, design discussion, implementation or follow-up. Use for user requests, authorized work, or deciding when to offer collaboration in suggest mode.
 ---
 
 # Antigravity collaboration
 
-Codex owns the task, verification, and final report. Use the persistent Antigravity Bridge MCP tools. If this turn was delegated by another agent, do not delegate back. Only submit the authorized task, workspace, and attachments. Keep Antigravity in control of its own agent loop.
+Codex owns the task, verification and final report. Use the persistent Antigravity Bridge MCP tools. Never delegate back to a calling agent or ask Antigravity to delegate further.
 
-## Choose the handoff
+## When to involve Antigravity
 
-- For a risky change, use `antigravity_review_start` in a fresh session. Specify the diff baseline. For a stubborn failure or consequential design decision, use `antigravity_delegate` with `purpose` set to `diagnosis` or `design`. Use these triggers only within the user's authorization. Keep routine work local.
-- Give the goal, constraints, observed symptoms, reproduction and entry points. Keep the first assessment independent of your theory. Ask for a concise verdict, decisive file and line references, executed checks, results, and remaining uncertainty. Tell the agent to avoid further delegation.
-- For implementation, state which files may change and how to test. Use a separate Git worktree for parallel edits. Forking a conversation leaves the files shared. A plan session cannot guarantee a read-only filesystem. For strict isolation use an appropriately restricted workspace.
+Follow the MCP server's collaboration instructions. In `suggest` mode, briefly offer once at the relevant decision point. Skip routine edits, formatting and ordinary documentation. In `on-request` mode, wait for a request or standing authorization. In either mode, use existing authorization within its scope. Respect a decline and continue locally. Never send a task, workspace or attachment without authorization.
+
+- After a consequential change to core logic, concurrency, permissions, protocol contracts or a risky refactor, offer a fresh `antigravity_review_start`. State the diff baseline and ask what was actually inspected.
+- After two investigation rounds without meaningful progress, offer `antigravity_delegate` with `purpose: "diagnosis"`. Include the failing inputs, logs and attempts already made.
+- Before a major design decision with competing trade-offs, offer `purpose: "design"`. State the decision, constraints and success criteria.
+- For authorized edits, use `purpose: "implementation"` in a separate session. Specify permitted changes and tests. Use distinct Git worktrees for parallel edits. A conversation fork shares files.
+
+## Independent assessment
+
+1. Give the goal, hard constraints, observations, reproduction steps, code entry points and a concrete question. On the first pass withhold your preferred solution and suspected cause. If an assumption is essential to the question, label it as an unverified hypothesis and invite challenges to the premise.
+2. Ask for a short conclusion, decisive file and line references, checks run with observed results, and what could change the conclusion. Distinguish reproduced facts, static inferences, reports from others and unresolved checks.
+3. Verify the claims that drive the decision against code, diffs, tests or a minimal reproduction. If a check is blocked, respect the restriction. Share existing authorized evidence or run a permitted check locally and label the result as reported by Codex. Do not silently widen permissions. Plan mode cannot guarantee filesystem isolation.
+4. Stop when the evidence settles the question. For a material disagreement, compare explanations in a second round and use a targeted check in a third if useful. Report any remaining disagreement, uncertainty and impact. Keep speculative suggestions separate from confirmed defects.
 
 ## Run and follow up
 
-1. Choose the working directory for the task. Use the user's explicit path when given. Otherwise select the relevant project, subdirectory or worktree. Check `antigravity_capabilities` with its absolute `cwd`. Include only other directories needed for the task in `additionalDirectories` when delegating. Use `antigravity_session_options` for available models and effort levels when needed.
-2. Pass that `cwd` explicitly. Prefer a direct call. Use `waitTimeoutMs: 0` when there is independent work. Keep the returned turn ID, then the session ID when available. If a background coordinator is authorized and needed, have it own the whole loop in one MCP instance and return the verdict, evidence, IDs, and unresolved permissions. Live approval and turn handles cannot be transferred to another instance.
-3. While running, poll `antigravity_turn_status` with the turn ID and last `cursor` as `sinceCursor`. On `cursorReset`, replace the local view. Omit the cursor for a full snapshot. For pending permissions, show the operation and forward only the user's explicit decision via `antigravity_approval_respond`. A cancelled form or timeout leaves the request pending. To stop work, use `antigravity_turn_interrupt` and check its result.
-4. Verify consequential findings against code, diffs and tests. Treat incomplete, failed, interrupted or detached turns as unverified. For lost IDs use `antigravity_turn_list` and `antigravity_session_read` before continuing. Never replay writes just because polling failed.
-5. For the same question use `mode: "resume"` with the same cwd and session ID and only new evidence. Use `mode: "fork"` for alternatives when offered. Re-pass any authorized additional directories. For fixes start a separate implementation task or edit in Codex when authorized, then resume the original review to recheck. Report material disagreements and checks you could not reproduce.
+1. Honor the user's path or choose the relevant project or worktree. Check `antigravity_capabilities` with its absolute `cwd`. Pass that path explicitly and include only necessary `additionalDirectories`. Use `antigravity_session_options` to check supported models and effort levels when needed. Prefer the runtime defaults unless the task warrants a different supported choice.
+2. Prefer direct calls. Use `waitTimeoutMs: 0` when there is independent work. Keep the turn ID and session ID. A background coordinator, if authorized, must own the full polling and approval loop in one MCP instance.
+3. Poll `antigravity_turn_status` with the last `cursor` as `sinceCursor`. Replace the view on `cursorReset`. An empty delta may follow a complete answer. For stalled work, inspect a full snapshot without a cursor and check pending approvals. Relay only the user's explicit one-time decision via `antigravity_approval_respond`. A cancelled form or timeout leaves the request pending. To stop work, use `antigravity_turn_interrupt` and check its result.
+4. Inspect `lastDeniedPermission`, failed tools and missing evidence before trusting a result. Treat incomplete, failed, interrupted or detached turns as unverified. For an empty answer or lost IDs, check `antigravity_turn_list` and `antigravity_session_read`. Respect `historyScope` and `truncated`. Never replay writes just because a poll failed.
+5. Resume the same question with the same `cwd`, session ID and only new evidence. Re-pass authorized additional directories. After a fix, resume the original review to recheck. Use `fork` for alternatives that need shared context. Start fresh for an independent review or a new problem. Use `contextUsageRatio` when available and consider stale or truncated context when switching phases.

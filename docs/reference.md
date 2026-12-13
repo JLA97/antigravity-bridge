@@ -37,9 +37,13 @@ codex plugin list --marketplace antigravity-bridge
 | 字段 | 行为 |
 | --- | --- |
 | `agy` | 当 Codex 找不到 `agy` 时，指定官方 CLI 的绝对路径。下次启动 ACP 进程时生效。 |
-| `collaboration` | 默认 `suggest`，提示 Codex 在高风险改动、疑难故障或重要架构决策时主动提议协作。设为 `on-request` 可关闭主动提议。两种模式均需用户授权后才委托。更改此项后请新开 Codex 会话或重启 MCP 服务。 |
+| `collaboration` | 默认 `suggest`，提示 Codex 在高风险改动后、连续两轮排查无进展时，或重大设计决策前提议协作。设为 `on-request` 可关闭主动提议。两种模式均需用户授权后才委托。更改此项后请新开 Codex 会话或重启 MCP 服务。 |
+
+触发条件由 Codex 根据任务判断。用户已经授权的工作可以在原范围内继续，明确拒绝后不重复提议。普通文档、格式调整和简单改动通常由 Codex 直接完成。
 
 ## 升级说明
+
+- **0.7** 细化独立评估与复核流程。咨询回合没有文字答复时返回 `incomplete`，保留 ACP 原始的 `stopReason`。审查工具也可传入 `additionalDirectories`，需 ACP 声明支持。
 
 **0.6 起，安装版忽略旧配置中的 `roots` 和 `worktreeParents`。** 即使 `roots` 为空，Codex 也可以选择工作目录。如需固定范围，请使用下方的独立 MCP 和 `--root`。
 
@@ -98,6 +102,10 @@ approval_mode = "prompt"
 }
 ```
 
+首轮只给目标、约束、原始现象和代码入口，暂不透露倾向的方案或根因。必须提及的假设要标明尚未验证。请反重力分别说明亲自复现的结果、静态推断、他人提供的证据和未能验证的部分。审查时要求报告实际核对的基准、变更范围和遗漏项。
+
+Codex 对照代码、差异和测试核实关键结论。证据充分即可结束。出现实质分歧时，第二轮对照各自的解释，必要时第三轮只验证决定性的争议点。检查受阻时保留权限限制，提供已有授权范围内的证据，并注明由谁取得。最终报告保留未解决的分歧。
+
 - `purpose` 为 `review`、`diagnosis` 或 `design` 时使用 `plan`，提示只分析并拒绝 ACP 发来的权限升级请求。显式选择 `plan` 也会启用这层保护。审查会话的续接和分叉继承保护，实施修改请另开会话。**Plan 不等于操作系统级只读隔离**，反重力已获许可的操作可能不触发审批。
 - `implementation` 是默认用途。安装版新建任务优先使用 `auto`，不可用时回退到 `default`，在 `executionModeFallback` 中注明。手工 MCP 默认 `default`。显式要求的模式、模型和思考等级若不可用会报错。实际值见 `executionMode`、`model` 和 `effort`。
 - `auto` 可自动批准工作区编辑，默认在终端沙箱中执行命令。CLI 1.5.14+ 还可默认读取工作区外文件。用户的许可规则仍然生效。详见[执行模式](https://antigravity.google/docs/cli/modes/)。
@@ -109,7 +117,10 @@ approval_mode = "prompt"
 
 传 `waitTimeoutMs: 0` 可立即取回 `turnId`，此时 `sessionId` 可能仍为空。轮询时将上一份结果的 `cursor` 传给同一回合的 `sinceCursor`。当 `incremental` 为真时追加 `response`，按 `toolCallId` 更新工具、命令和文件变更。若有新 `plan` 则替换旧计划。审批始终使用最新完整列表。若 `cursorReset` 为真，丢弃旧视图。省略游标可重新获取完整快照。保留最近 48 个工具调用和回复末尾 48,000 个字符，截断时标记 `truncated`。
 
-`commands`、`fileChanges`、`diffPreview` 和 `tokenUsage` 只使用 ACP 报告的数据。差异预览包括截短的修改前后文本。用量缺失时返回 `null`，有上下文用量时返回 `used`、`size` 和 `contextUsageRatio`。执行结果仍需结合代码、实际 diff 和测试核实。
+- `hasResponseText` 表示整个回合是否收到过非空白答复。最后一次增量为空也可能已收到完整答复。受保护的 `plan` 回合若以 `end_turn` 结束且从未返回正文，桥接会给出 `status: "incomplete"` 和 `incompleteReason: "empty_response"`。先读取完整快照和会话历史，再决定是否补充证据。普通实施任务可能仅有工具操作。
+- `deniedPermissions` 统计被拒绝的请求。`lastDeniedPermission` 仅在内存中保留最近一次的工具摘要与原因。原因包括受保护的咨询（`protected_plan`）、缺少一次性选项（`no_one_time_option`）和用户拒绝（`user_rejected`）。收到文字答复后仍需核实被拒的操作是否影响结论。
+- `antigravity_session_read` 的 `historyScope` 在续接或分叉且未回放旧消息时为 `current_turn`，此时 `truncated` 为真。其余情况为 `session`，仍受消息和工具记录的保留上限限制。桥接优先使用 ACP 的 `messageId` 区分消息。没有 ID 时，工具事件会分隔前后两次用户输入，同一回答中的文本片段会合并。缺少边界信息时，无法可靠区分连续的同角色消息。
+- `commands`、`fileChanges`、`diffPreview` 和 `tokenUsage` 只使用 ACP 报告的数据。差异预览包括截短的修改前后文本。用量缺失时返回 `null`，有上下文用量时返回 `used`、`size` 和 `contextUsageRatio`。执行结果仍需结合代码、实际 diff 和测试核实。
 
 `running_in_background` 表示仍在执行，`awaiting_approval` 表示等待决定。安装版确认表单中明确拒绝或提交未勾选的确认框会向 ACP 发送拒绝。关闭表单或超时会保留请求。返回的 `decisionSent` 只表示已发出决定，继续轮询至 `completed`、`incomplete`、`failed` 或 `interrupted`。
 

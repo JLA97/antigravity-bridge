@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { readFrames } from "../lib/wire.mjs";
+import { appendText, createLog } from "../lib/session-log.mjs";
 import { startRpc } from "./rpc-client.mjs";
 
 const launcher = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
@@ -109,9 +110,113 @@ test("review uses plan mode and an incomplete ACP response is reported as incomp
   const review = await call("review_start", { targetType: "baseBranch", ref: "main" });
   assert.match(review.response, /^plan\//);
   assert.match(review.response, /merge base with "main"/);
+  assert.match(review.response, /independent/i);
+  assert.match(review.response, /unverified/i);
+  assert.match(review.response, /\n\nPerform a code review/);
+  assert.doesNotMatch(review.response, /\\n\\n/);
   const partial = await call("delegate", { prompt: "incomplete" });
   assert.equal(partial.status, "incomplete");
   assert.equal(partial.stopReason, "max_tokens");
+});
+
+test("a plan turn with no answer stays incomplete even when ACP reports end_turn", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_SILENT_DENIAL: "1" });
+  const empty = await call("delegate", { purpose: "diagnosis", prompt: "approval" });
+  assert.equal(empty.stopReason, "end_turn");
+  assert.equal(empty.status, "incomplete");
+  assert.equal(empty.incompleteReason, "empty_response");
+  assert.equal(empty.deniedPermissions, 1);
+  assert.deepEqual(empty.lastDeniedPermission, {
+    reason: "protected_plan", toolCallId: "edit-1", kind: "edit", title: "Write output.txt",
+  });
+  assert.deepEqual(empty.pendingApprovals, []);
+  const next = await call("delegate", { mode: "resume", sessionId: empty.sessionId, prompt: "follow up" });
+  const history = await call("session_read", { sessionId: empty.sessionId });
+  assert.deepEqual(history.messages.map(m => m.role), ["user", "user", "assistant"]);
+  assert.equal(next.status, "completed");
+  const last = await call("turn_status", { turnId: next.turnId, sinceCursor: next.cursor });
+  assert.equal(last.response, "");
+  assert.equal(last.hasResponseText, true);
+  assert.equal(last.status, "completed");
+  assert.equal(last.incompleteReason, undefined);
+});
+
+test("empty advisory responses include whitespace and exclude tool-only implementation turns", async (t) => {
+  const { call } = await withBridge(t);
+  const review = await call("review_start", { instructions: "blank answer" });
+  assert.equal(review.incompleteReason, "empty_response");
+  assert.equal(review.hasResponseText, false);
+  const design = await call("delegate", { purpose: "design", prompt: "empty answer" });
+  assert.equal(design.status, "incomplete");
+  const implementation = await call("delegate", { prompt: "empty answer" });
+  assert.equal(implementation.status, "completed");
+  assert.equal(implementation.hasResponseText, false);
+  const unsupported = await call("delegate", { prompt: "unsupported options" });
+  assert.equal(unsupported.response, "permission:cancelled");
+  assert.equal(unsupported.lastDeniedPermission.reason, "no_one_time_option");
+  assert.deepEqual(unsupported.pendingApprovals, []);
+  const protectedTurn = await call("delegate", { purpose: "design", prompt: "unsupported options" });
+  assert.equal(protectedTurn.lastDeniedPermission.reason, "protected_plan");
+});
+
+test("live resume and fork distinguish the current turn from ACP replay", async (t) => {
+  const { call } = await withBridge(t);
+  const { sessionId } = await call("delegate", { prompt: "original" });
+  for (const mode of ["resume", "fork"]) {
+    const waiting = await call("delegate", { mode, sessionId, prompt: "approval" });
+    const live = await call("session_read", { sessionId: waiting.sessionId });
+    assert.equal(live.source, "live");
+    assert.equal(live.historyScope, "current_turn");
+    assert.equal(live.truncated, true);
+    assert.equal(live.messages.length, 1);
+    await call("turn_interrupt", { turnId: waiting.turnId });
+    const replay = await call("session_read", { sessionId: waiting.sessionId });
+    assert.equal(replay.historyScope, "session");
+    assert.equal(replay.messages[0].text, "original");
+    assert.equal(replay.truncated, false);
+  }
+});
+
+test("resume via session/load includes prior tool evidence only in session history", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_LEGACY: "1" });
+  const first = await call("delegate", { prompt: "approval" });
+  await call("approval_respond", { approvalId: first.pendingApprovals[0].approvalId, decision: "reject" });
+  const active = await call("delegate", { mode: "resume", sessionId: first.sessionId, prompt: "approval" });
+  const live = await call("session_read", { sessionId: first.sessionId });
+  assert.equal(live.historyScope, "session");
+  assert.equal(live.truncated, false);
+  assert.deepEqual(live.toolCalls, [...first.toolCalls, ...active.toolCalls]);
+  assert.equal(active.toolCalls.length, 1);
+  await call("turn_interrupt", { turnId: active.turnId });
+});
+
+test("history groups ACP chunks by messageId and keeps assistant text together across tools", () => {
+  const log = createLog();
+  appendText(log, "user", "one");
+  appendText(log, "user", " more");
+  appendText(log, "assistant", "two", { messageId: "a" });
+  appendText(log, "assistant", " chunks", { messageId: "a" });
+  appendText(log, "assistant", "three", { messageId: "b" });
+  assert.deepEqual(log.messages.map(m => m.text), ["one more", "two chunks", "three"]);
+  for (let i = 0; i < 40; i++) {
+    log.afterTool = true;
+    appendText(log, "assistant", "x");
+  }
+  assert.equal(log.messages.at(-1).text, "x".repeat(40));
+  assert.equal(log.truncated, false);
+});
+
+test("reviews pass additional directories through ACP with the usual workspace checks", async (t) => {
+  const { call, cwd, outside } = await withBridge(t);
+  const extra = path.join(cwd, "other");
+  await mkdir(extra);
+  const review = await call("review_start", { instructions: "workspace", additionalDirectories: [extra] });
+  assert.equal(review.executionMode, "plan");
+  assert.deepEqual(JSON.parse(review.response), { cwd, additionalDirectories: [extra] });
+  await call("review_start", { additionalDirectories: [outside] }, "CWD_OUTSIDE_ROOTS");
+  const legacy = await withBridge(t, { BRIDGE_TEST_LEGACY: "1" });
+  const failed = await legacy.call("review_start", { additionalDirectories: [legacy.cwd] });
+  assert.equal(failed.error.code, "ADDITIONAL_DIRECTORIES_UNSUPPORTED");
 });
 
 test("a disconnected ACP process fails its turn and reconnects for the next new turn", async (t) => {

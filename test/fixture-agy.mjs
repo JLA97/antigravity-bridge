@@ -15,12 +15,13 @@ const modeIds = process.env.BRIDGE_TEST_AUTO_SUPPORTED === "0"
   ? ["default", "accept-edits", "plan"] : ["default", "accept-edits", "auto", "plan"];
 const modes = modeIds.map((id) => ({ id, name: id }));
 const initialMode = process.env.BRIDGE_TEST_INITIAL_MODE ?? "auto";
+const legacy = process.env.BRIDGE_TEST_LEGACY;
 let nextPermission = 10_000;
 
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
 const update = (sessionId, item) => send({ method: "session/update", params: { sessionId, update: item } });
-const text = (sessionId, role, value) => {
-  update(sessionId, { sessionUpdate: role + "_message_chunk", content: { type: "text", text: value } });
+const text = (sessionId, role, value, messageId) => {
+  update(sessionId, { sessionUpdate: role + "_message_chunk", messageId, content: { type: "text", text: value } });
 };
 const info = (sessionId) => {
   const session = sessions.get(sessionId);
@@ -63,7 +64,8 @@ lines.on("line", (line) => {
       finish(permission.sessionId, "", "cancelled");
       return;
     }
-    finish(permission.sessionId, `permission:${result.outcome.optionId}`);
+    const silent = process.env.BRIDGE_TEST_SILENT_DENIAL && result.outcome.optionId === "reject-fixture";
+    finish(permission.sessionId, silent ? "" : `permission:${result.outcome.optionId ?? result.outcome.outcome}`);
     return;
   }
   const reply = (value = {}) => send({ id, result: value });
@@ -71,9 +73,8 @@ lines.on("line", (line) => {
     case "initialize": return reply({
       protocolVersion: 1, agentInfo: { name: "ACP fixture", version: "test" },
       agentCapabilities: {
-        loadSession: true, promptCapabilities: { image: !process.env.BRIDGE_TEST_LEGACY },
-        sessionCapabilities: { resume: {}, close: {}, list: {}, additionalDirectories: {},
-          fork: process.env.BRIDGE_TEST_LEGACY ? undefined : {} },
+        loadSession: true, promptCapabilities: { image: !legacy },
+        sessionCapabilities: { close: {}, list: {}, ...(!legacy && { resume: {}, additionalDirectories: {}, fork: {} }) },
       },
     });
     case "session/new": {
@@ -99,7 +100,10 @@ lines.on("line", (line) => {
     case "session/load":
     case "session/resume": {
       if (method === "session/load") {
-        for (const entry of sessions.get(sessionId).messages) text(sessionId, entry.role, entry.text);
+        for (const entry of sessions.get(sessionId).messages) {
+          if (entry.sessionUpdate) update(sessionId, entry);
+          else text(sessionId, entry.role, entry.text, entry.messageId);
+        }
       } else sessions.get(sessionId).mode = initialMode;
       return reply(info(sessionId));
     }
@@ -128,7 +132,9 @@ lines.on("line", (line) => {
       const session = sessions.get(sessionId);
       session.messages.push({ role: "user", text: prompt });
       active.set(sessionId, { id });
-      if (prompt === "workspace") return finish(sessionId, JSON.stringify({ cwd: process.cwd(), additionalDirectories: session.additionalDirectories }));
+      if (prompt.endsWith("workspace")) return finish(sessionId, JSON.stringify({ cwd: process.cwd(), additionalDirectories: session.additionalDirectories }));
+      if (prompt.endsWith("empty answer")) return finish(sessionId, "");
+      if (prompt.endsWith("blank answer")) return finish(sessionId, " \n\t");
       if (prompt === "evidence") {
         text(sessionId, "agent", "Working…");
         update(sessionId, { sessionUpdate: "plan", entries: [{ content: "Test", status: "in_progress", priority: "high" }] });
@@ -141,20 +147,22 @@ lines.on("line", (line) => {
       }
       if (prompt === "long") return finish(sessionId, "a".repeat(64000) + "verdict");
       if (prompt === "picture") return finish(sessionId, params.prompt.slice(1).map((b) => b.type + "/" + b.mimeType + "/" + b.data.length).join(","));
-      if (["approval", "evidence", "cancel"].some((value) => prompt.endsWith(value))) {
+      if (["approval", "evidence", "cancel", "unsupported options"].some((value) => prompt.endsWith(value))) {
         const toolCall = {
-          toolCallId: "edit-fixture", title: "Write output.txt", kind: "edit", status: "pending",
+          toolCallId: "edit-" + session.messages.length, title: "Write output.txt", kind: "edit", status: "pending",
           rawInput: { file: "output.txt", content: "data" },
         };
         const permissionId = ++nextPermission;
         permissionRequests.set(permissionId, { sessionId });
-        update(sessionId, { sessionUpdate: "tool_call", ...toolCall });
+        session.messages.push({ sessionUpdate: "tool_call", ...toolCall });
+        update(sessionId, session.messages.at(-1));
+        const options = [
+          { optionId: "allow-fixture", kind: "allow_once", name: "Allow one time" },
+          { optionId: "always-fixture", kind: "allow_always", name: "Allow always" },
+          { optionId: "reject-fixture", kind: "reject_once", name: "Reject" },
+        ];
         send({ id: permissionId, method: "session/request_permission", params: {
-          sessionId, toolCall, options: [
-            { optionId: "allow-fixture", kind: "allow_once", name: "Allow one time" },
-            { optionId: "always-fixture", kind: "allow_always", name: "Allow always" },
-            { optionId: "reject-fixture", kind: "reject_once", name: "Reject" },
-          ],
+          sessionId, toolCall, options: prompt.endsWith("unsupported options") ? [options[1]] : options,
         } });
         return;
       }
