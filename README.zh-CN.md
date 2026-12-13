@@ -22,7 +22,7 @@ codex plugin list --marketplace antigravity-bridge
 
 默认情况下，插件会提示 Codex 在高风险改动后、连续两轮排查无进展时，或重大设计决策前提议邀请反重力。获得你的授权后才会委托。将 `collaboration` 设为 `on-request` 可以关闭主动提议。
 
-- Codex 修复问题后，请 Antigravity 回到原来的审查会话，**复查修复是否有效**。
+- Codex 修复问题后，请 Antigravity 回到原来的审查会话，**仅针对修复增量复查是否有效且无新回归**。
 - 测试偶尔失败时，把日志和复现步骤交给 Antigravity **独立排查**，再对照 Codex 的诊断结果。
 - 需要**并行开发**时，让 Antigravity 在独立的 Git worktree 里补回归测试，同时由 Codex 修复缺陷。
 

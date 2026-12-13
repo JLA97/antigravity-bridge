@@ -23,7 +23,7 @@ Run `agy` to sign in to Antigravity. Then open a new Codex session and try this 
 
 By default, the plugin prompts Codex to suggest collaboration after risky changes, after two rounds of troubleshooting without progress, or before a major design decision. Delegation requires your authorization. Set `collaboration` to `on-request` to turn off suggestions.
 
-- **Recheck a fix** in the original Antigravity review session after Codex updates the patch.
+- **Recheck a fix** in the original Antigravity review session by sending only the incremental fix diff since the prior review after Codex updates the patch.
 - **Investigate a flaky test** by giving Antigravity the logs and reproduction steps, then comparing its diagnosis with Codex’s.
 - **Work in parallel** by having Antigravity write regression tests in a separate Git worktree while Codex fixes the bug.
 

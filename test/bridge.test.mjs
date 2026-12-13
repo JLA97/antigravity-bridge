@@ -113,7 +113,25 @@ test("review uses plan mode and an incomplete ACP response is reported as incomp
   assert.match(review.response, /independent/i);
   assert.match(review.response, /unverified/i);
   assert.match(review.response, /\n\nPerform a code review/);
+  assert.match(review.response, /skip unrelated pre-existing debt/i);
+  assert.match(review.response, /explicitly requested refactor or broader review scope/i);
   assert.doesNotMatch(review.response, /\\n\\n/);
+  const refactorReview = await call("review_start", {
+    targetType: "custom",
+    instructions: "Explicit refactor audit of auth module",
+  });
+  assert.match(refactorReview.response, /Follow the requested review scope below\./);
+  assert.match(refactorReview.response, /Explicit refactor audit of auth module/);
+  const recheck = await call("delegate", {
+    mode: "resume",
+    sessionId: review.sessionId,
+    prompt: "Recheck only this incremental fix delta for finding #1.",
+  });
+  assert.equal(recheck.status, "completed");
+  assert.equal(recheck.executionMode, "plan");
+  assert.equal(recheck.purpose, "review");
+  assert.match(recheck.response, /Recheck only this incremental fix delta for finding #1\./);
+  assert.doesNotMatch(recheck.response, /Perform a code review/);
   const partial = await call("delegate", { prompt: "incomplete" });
   assert.equal(partial.status, "incomplete");
   assert.equal(partial.stopReason, "max_tokens");
