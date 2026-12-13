@@ -2,6 +2,8 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
+> Primarily working in Antigravity and want to call your local Codex instead? See the companion project **[Codex App Bridge](https://github.com/JLA97/codex-bridge)**.
+
 **Send this prompt to your coding agent**
 
 ```text
@@ -37,7 +39,11 @@ Codex sends the task and working directory to the bridge’s local Node.js MCP s
 
 The bridge starts a separate Antigravity CLI process for each turn. It uses the Agent Client Protocol (ACP) to relay progress, permission requests, and results back to Codex. For reviews and advice, Codex requests an independent assessment and checks the evidence before reporting back.
 
-[Configuration and tools (Chinese)](docs/reference.md) · [Use Codex in Antigravity](https://github.com/JLA97/codex-bridge)
+[Configuration and tools (Chinese)](docs/reference.md)
+
+## Companion project
+
+- **[Codex App Bridge](https://github.com/JLA97/codex-bridge)** — the reverse bridge for calling your local Codex from Google Antigravity (`Antigravity → Codex`). Use either bridge based on your primary workspace, or install both for bidirectional cross-model reviews and independent diagnosis.
 
 ## Acknowledgements
 
