@@ -17,7 +17,7 @@ const HELP = `Examples
 Commands
   serve                       Run the local stdio MCP server
   doctor                      Print protocol and agent capabilities as JSON
-  call TOOL                   Run a one-shot capabilities, session list, or session read tool
+  call TOOL                   Check capabilities, usage, or saved sessions
 
 Options
   --root ABSOLUTE_DIR         Allowed workspace root. Repeatable. Required for standalone serve
@@ -78,7 +78,7 @@ try {
       process.stdout.write(JSON.stringify(await bridge.capabilities()) + "\n");
       bridge.close();
     } else if (command === "call") {
-      if (!readOnlyToolNames.has(tool)) throw new BridgeError("INVALID_INPUT", "Use call with antigravity_capabilities, antigravity_session_list or antigravity_session_read.");
+      if (!readOnlyToolNames.has(tool)) throw new BridgeError("INVALID_INPUT", "Use call with one of " + [...readOnlyToolNames].join(", ") + ".");
       if (values.input !== undefined && values.stdin) throw new BridgeError("INVALID_INPUT", "Choose one of --input and --stdin.");
       let args;
       try {

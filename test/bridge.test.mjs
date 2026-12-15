@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { readFrames } from "../lib/wire.mjs";
+import { BridgeError, readFrames } from "../lib/wire.mjs";
+import { AntigravityBridge } from "../lib/bridge.mjs";
 import { appendText, createLog } from "../lib/session-log.mjs";
+import { QuotaCache, usageSnapshot } from "../lib/usage.mjs";
 import { startRpc } from "./rpc-client.mjs";
 
 const launcher = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
@@ -44,6 +46,7 @@ async function withBridge(t, env = {}) {
 test("stdio discovery, strict tool arguments, and scoped canonical workspaces", async (t) => {
   const { cwd, outside, names, call } = await withBridge(t);
   assert.ok(names.includes("antigravity_session_options"));
+  assert.ok(names.includes("antigravity_usage"));
   assert.ok(names.includes("antigravity_turn_list"));
   await symlink(outside, path.join(cwd, "escape"), "dir");
   await call("delegate", { prompt: "task", cwd: path.join(cwd, "escape") }, "CWD_OUTSIDE_ROOTS");
@@ -56,6 +59,151 @@ test("stdio discovery, strict tool arguments, and scoped canonical workspaces", 
   const capabilities = await call("capabilities");
   assert.deepEqual(capabilities.roots, [cwd]);
   assert.equal(capabilities.session.close, true);
+  assert.equal(capabilities.session.forkFromMessageId, true);
+  assert.equal(capabilities.prompt.audio, true);
+  assert.equal(capabilities.prompt.embeddedContext, true);
+  assert.equal(capabilities.mcp.http, true);
+  assert.equal(capabilities.turnUsage, true);
+  assert.deepEqual((await call("session_options")).availableCommands, ["model", "usage"]);
+});
+
+test("account usage coalesces requests, caches successful quotas and supports explicit refresh", async (t) => {
+  const { cwd, outside, call } = await withBridge(t);
+  await call("usage", { cwd: outside }, "CWD_OUTSIDE_ROOTS");
+  await call("usage", { refresh: "false" }, "INVALID_INPUT");
+  const [a, b] = await Promise.all([call("usage"), call("usage")]);
+  assert.equal(a.source, "account");
+  assert.equal(a.quotaFetchedAt, b.quotaFetchedAt);
+  assert.equal(a.quota[0].remainingRatio, 0.75);
+  assert.equal(a.quota[0].resetAt, "2026-12-16T02:00:00Z");
+  assert.equal(a.quota[1].remainingRatio, 0);
+  assert.equal(a.quota[1].resetAt, null);
+  assert.doesNotMatch(JSON.stringify(a), /private CLI/);
+  assert.equal((await call("usage")).quotaCached, true);
+  assert.equal((await call("usage", { refresh: true })).quotaCached, false);
+  assert.equal(await readFile(path.join(cwd, ".quota-queries"), "utf8"), "qq");
+  assert.deepEqual((await call("turn_list")).turns, []);
+  const cli = spawnSync(process.execPath, [launcher, "call", "antigravity_usage", "--root", cwd, "--agy", fixture], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout).quota, a.quota);
+});
+
+test("refresh starts a new quota query even if the previous account's request is still running", async (t) => {
+  const { cwd } = await withBridge(t);
+  const cache = new QuotaCache();
+  t.after(() => cache.close());
+  const first = cache.read(fixture, cwd);
+  const refreshed = cache.read(fixture, cwd, true);
+  const [, latest] = await Promise.all([first, refreshed]);
+  assert.equal(await readFile(path.join(cwd, ".quota-queries"), "utf8"), "qq");
+  assert.equal((await cache.read(fixture, cwd)).quota, latest.quota);
+});
+
+test("usage timeouts abort the worker without masking the failure or leaking the session lock", async (t) => {
+  const bridge = new AntigravityBridge({ roots: [process.cwd()] });
+  t.after(() => bridge.close());
+  const methods = [];
+  const client = {
+    capabilities: { sessionCapabilities: { resume: {}, close: {} } },
+    availableCommands: async () => ["usage"],
+    async request(method) {
+      methods.push(method);
+      if (method === "session/resume") return {};
+      if (method === "session/prompt") throw new BridgeError("ACP_TIMEOUT", "Prompt timed out");
+      throw new BridgeError("ACP_RPC_ERROR", "Cannot close an active session");
+    },
+    close() { this.closed = true; },
+  };
+  bridge.connect = async () => client;
+  bridge.remember("idle", bridge.roots[0]);
+  await assert.rejects(bridge.usage({ sessionId: "idle" }), { code: "ACP_TIMEOUT" });
+  assert.deepEqual(methods, ["session/resume", "session/prompt"]);
+  assert.equal(client.closed, true);
+  assert.equal(bridge.locks.size, 0);
+  assert.equal(bridge.loadedSessions.size, 0);
+});
+
+test("idle /usage waits for a matching advertisement, isolates report chunks and leaves history intact", async (t) => {
+  for (const kind of ["structured", "text"]) {
+    const { call, cwd } = await withBridge(t, { BRIDGE_TEST_USAGE: kind });
+    await call("usage", { sessionId: "foreign" }, "SESSION_NOT_FOUND");
+    const { sessionId } = await call("delegate", { prompt: "one" });
+    const before = await call("session_read", { sessionId });
+    const usage = await call("usage", { sessionId });
+    assert.equal(usage.source, "session");
+    const used = kind === "text" ? 32 : 33;
+    assert.equal(usage.contextSource, kind === "text" ? "report" : "usage_update");
+    assert.deepEqual(usage.context, { used, size: 128, ratio: used / 128 });
+    assert.equal(usage.sessionTokens, 12345);
+    assert.equal(usage.quota.length, 2);
+    assert.doesNotMatch(JSON.stringify(usage), /private quota/);
+    assert.equal(await readFile(path.join(cwd, ".usage-queries"), "utf8"), "u");
+    assert.deepEqual(await call("session_read", { sessionId }), before);
+    assert.equal((await call("turn_list")).turns.length, 1);
+  }
+});
+
+test("a changed report format or unsafe count leaves missing usage null, including when quota text contains numbers", () => {
+  const empty = { context: null, contextSource: null, sessionTokens: null };
+  assert.deepEqual(usageSnapshot(null, "### Quota\n- Total tokens: 1"), empty);
+  assert.deepEqual(usageSnapshot(null, "### Session\n- Total tokens: 1.25M"), empty);
+  assert.deepEqual(usageSnapshot(null, "### Session\n- Total tokens: 999999999999999999999"), empty);
+  assert.equal(usageSnapshot(null, "### Session\r\n- Total tokens: 0\r\n").sessionTokens, 0);
+});
+
+test("live usage cannot steer a pending turn, resolve approvals or masquerade as cumulative tokens", async (t) => {
+  const { call, cwd } = await withBridge(t);
+  const waiting = await call("delegate", { prompt: "evidence" });
+  assert.equal(waiting.tokenUsage.totalTokens, 20);
+  const usage = await call("usage", { sessionId: waiting.sessionId });
+  assert.equal(usage.source, "live");
+  assert.equal(usage.turnId, waiting.turnId);
+  assert.equal(usage.context.ratio, 0.25);
+  assert.equal(usage.sessionTokens, null);
+  assert.deepEqual((await call("pending_approvals")).approvals, waiting.pendingApprovals);
+  const after = await call("turn_status", { turnId: waiting.turnId });
+  assert.equal(after.cursor, waiting.cursor);
+  await assert.rejects(readFile(path.join(cwd, ".usage-queries")), { code: "ENOENT" });
+  await call("turn_interrupt", { turnId: waiting.turnId });
+});
+
+test("command discovery stops when its ACP worker disconnects", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_NO_USAGE: "disconnect" });
+  await call("session_options", {}, "ACP_DISCONNECTED");
+});
+
+test("an unavailable /usage command never becomes a model prompt and releases its session lock", async (t) => {
+  for (const value of ["unavailable", "missing"]) {
+    const { cwd, call } = await withBridge(t, { BRIDGE_TEST_NO_USAGE: value });
+    const { sessionId } = await call("delegate", { prompt: "task" });
+    await call("usage", { sessionId }, "USAGE_UNAVAILABLE");
+    await assert.rejects(readFile(path.join(cwd, ".usage-queries")), { code: "ENOENT" });
+    assert.equal((await call("session_read", { sessionId })).messages.length, 2);
+  }
+});
+
+test("unexpected tools, permission requests and cancelled usage probes fail without leaking state", async (t) => {
+  for (const kind of ["tool", "permission", "cancel"]) {
+    const { call } = await withBridge(t, { BRIDGE_TEST_USAGE: kind });
+    const { sessionId } = await call("delegate", { prompt: "task" });
+    await call("usage", { sessionId }, kind === "cancel" ? "USAGE_INCOMPLETE" : "USAGE_PROBE_BLOCKED");
+    assert.deepEqual((await call("pending_approvals")).approvals, []);
+    assert.equal((await call("session_read", { sessionId })).messages.length, 2);
+  }
+});
+
+test("quota errors stay private, are retryable, and don't discard session usage", async (t) => {
+  for (const failure of ["malformed", "exit"]) {
+    const { cwd, call } = await withBridge(t, { BRIDGE_TEST_QUOTA_ERROR: failure });
+    const error = await call("usage", {}, "QUOTA_UNAVAILABLE");
+    assert.doesNotMatch(error.error.message, /private CLI/);
+    const { sessionId } = await call("delegate", { prompt: "task" });
+    const report = await call("usage", { sessionId });
+    assert.equal(report.quota, null);
+    assert.equal(report.quotaError.code, "QUOTA_UNAVAILABLE");
+    assert.equal(report.sessionTokens, 12345);
+    assert.equal(await readFile(path.join(cwd, ".quota-queries"), "utf8"), "qq");
+  }
 });
 
 test("a turn runs in the background and a saved session can be reopened, read and resumed", async (t) => {
@@ -286,6 +434,46 @@ test("new model choices replace effort options, unsupported requests fail before
     assert.equal(failed.error.code, "CONFIG_UNSUPPORTED");
     assert.equal(failed.response, "");
   }
+});
+
+test("historical forks include the selected reply, exclude later turns and keep the source protected", async (t) => {
+  const { call } = await withBridge(t);
+  const first = await call("review_start");
+  const { sessionId } = first;
+  const later = await call("delegate", { mode: "resume", sessionId, prompt: "later turn" });
+  const original = await call("session_read", { sessionId });
+  const forkFromMessageId = original.messages[1].messageId;
+  assert.ok(forkFromMessageId);
+  assert.equal(first.lastAssistantMessageId, forkFromMessageId);
+  assert.notEqual(later.lastAssistantMessageId, forkFromMessageId);
+  const args = { prompt: "branch", forkFromMessageId };
+  await call("delegate", args, "INVALID_INPUT");
+  await call("delegate", { ...args, sessionId, mode: "resume" }, "INVALID_INPUT");
+  const fork = { ...args, sessionId, mode: "fork" };
+  await call("delegate", { ...fork, executionMode: "auto" }, "PROTECTED_SESSION");
+  const failed = await call("delegate", { ...fork, forkFromMessageId: "wrong" });
+  assert.equal(failed.error.code, "INVALID_FORK_MESSAGE_ID");
+  assert.equal(failed.sessionId, null);
+  const child = await call("delegate", fork);
+  assert.equal(child.forkedFromMessageId, forkFromMessageId);
+  assert.equal(child.forkedFromSessionId, sessionId);
+  assert.equal(child.executionMode, "plan");
+  const branch = await call("session_read", { sessionId: child.sessionId });
+  assert.equal(branch.messages.length, 4);
+  assert.deepEqual(branch.messages.slice(0, 2), original.messages.slice(0, 2));
+  assert.ok(branch.messages[2].text.endsWith("branch"));
+  assert.deepEqual(await call("session_read", { sessionId }), original);
+});
+
+test("a server that could silently ignore a fork point cannot branch at the wrong turn", async (t) => {
+  const { call } = await withBridge(t, { BRIDGE_TEST_VERSION: "1.5.25" });
+  assert.equal((await call("capabilities")).session.forkFromMessageId, false);
+  const first = await call("delegate", { prompt: "source" });
+  const result = await call("delegate", {
+    prompt: "branch", sessionId: first.sessionId, mode: "fork", forkFromMessageId: first.lastAssistantMessageId,
+  });
+  assert.equal(result.error.code, "FORK_POINT_UNSUPPORTED");
+  assert.equal((await call("session_list")).sessions.length, 1);
 });
 
 test("fork inherits context, but later messages stay separate and advisory restrictions follow both branches", async (t) => {

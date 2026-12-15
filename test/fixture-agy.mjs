@@ -1,9 +1,28 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["acp", "--sandbox"])) process.exit(2);
+const args = process.argv.slice(2);
+if (JSON.stringify(args) === JSON.stringify(["usage", "--json"])) {
+  appendFileSync(".quota-queries", "q");
+  if (process.env.BRIDGE_TEST_QUOTA_ERROR === "malformed") {
+    writeFileSync(1, "not json");
+  } else if (process.env.BRIDGE_TEST_QUOTA_ERROR) {
+    console.error("private CLI diagnostics");
+    process.exitCode = 1;
+  } else {
+    const buckets = [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.75, reset_time: "2026-12-16T02:00:00Z" },
+      { id: "gemini-5h", window: "5h", remaining_fraction: 0 },
+    ];
+    writeFileSync(1, JSON.stringify({
+      status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini", buckets }] } },
+      response: "private CLI report", usage: { total_tokens: 0 },
+    }));
+  }
+} else if (JSON.stringify(args) !== JSON.stringify(["acp", "--sandbox"])) process.exit(2);
+if (args[0] === "usage") process.exit();
 
 // Each bridge operation now has its own worker. Simulate the official saved
 // session store in the disposable test workspace.
@@ -20,6 +39,13 @@ let nextPermission = 10_000;
 
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
 const update = (sessionId, item) => send({ method: "session/update", params: { sessionId, update: item } });
+function advertise(sessionId) {
+  update("other-session", { sessionUpdate: "available_commands_update", availableCommands: [{ name: "usage" }] });
+  if (process.env.BRIDGE_TEST_NO_USAGE === "missing") return;
+  const availableCommands = [{ name: "model" }];
+  if (!process.env.BRIDGE_TEST_NO_USAGE) availableCommands.push({ name: "usage" });
+  update(sessionId, { sessionUpdate: "available_commands_update", availableCommands });
+}
 const text = (sessionId, role, value, messageId) => {
   update(sessionId, { sessionUpdate: role + "_message_chunk", messageId, content: { type: "text", text: value } });
 };
@@ -45,8 +71,9 @@ function finish(sessionId, response, stopReason = "end_turn") {
   if (!turn) return;
   active.delete(sessionId);
   if (response) {
-    sessions.get(sessionId).messages.push({ role: "agent", text: response });
-    text(sessionId, "agent", response);
+    const messageId = randomUUID();
+    sessions.get(sessionId).messages.push({ role: "agent", text: response, messageId });
+    text(sessionId, "agent", response, messageId);
   }
   save();
   send({ id: turn.id, result: { stopReason, usage: turn.usage } });
@@ -71,9 +98,10 @@ lines.on("line", (line) => {
   const reply = (value = {}) => send({ id, result: value });
   switch (method) {
     case "initialize": return reply({
-      protocolVersion: 1, agentInfo: { name: "ACP fixture", version: "test" },
+      protocolVersion: 1, agentInfo: { name: "ACP fixture", version: process.env.BRIDGE_TEST_VERSION ?? "1.5.31" },
       agentCapabilities: {
-        loadSession: true, promptCapabilities: { image: !legacy },
+        loadSession: true, promptCapabilities: { image: !legacy, audio: true, embeddedContext: true },
+        mcpCapabilities: { http: {} }, _meta: { antigravity: { turnUsage: true } },
         sessionCapabilities: { close: {}, list: {}, ...(!legacy && { resume: {}, additionalDirectories: {}, fork: {} }) },
       },
     });
@@ -85,10 +113,21 @@ lines.on("line", (line) => {
         title: "Bridge task", mode: initialMode, model: "fixture-default", effort: "low", messages: [],
       };
       sessions.set(session.sessionId, session);
+      if (process.env.BRIDGE_TEST_NO_USAGE === "disconnect") {
+        reply(info(session.sessionId));
+        return process.stdout.end(() => process.exit(0));
+      }
+      advertise(session.sessionId);
       return reply(info(session.sessionId));
     }
     case "session/fork": {
       const child = { ...structuredClone(sessions.get(sessionId)), sessionId: randomUUID(), mode: initialMode };
+      const point = params._meta?.jetbrains?.air?.fork;
+      if (point) {
+        const index = child.messages.findIndex((item) => item.role === "agent" && item.messageId === point.messageId);
+        if (index < 0) return send({ id, error: { code: -32602, message: "Unknown fork point message" } });
+        child.messages.length = index + 1;
+      }
       sessions.set(child.sessionId, child);
       return reply(info(child.sessionId));
     }
@@ -104,7 +143,10 @@ lines.on("line", (line) => {
           if (entry.sessionUpdate) update(sessionId, entry);
           else text(sessionId, entry.role, entry.text, entry.messageId);
         }
-      } else sessions.get(sessionId).mode = initialMode;
+      } else {
+        sessions.get(sessionId).mode = initialMode;
+        setTimeout(() => advertise(sessionId), 30);
+      }
       return reply(info(sessionId));
     }
     case "session/set_mode":
@@ -124,6 +166,22 @@ lines.on("line", (line) => {
       return reply();
     case "session/prompt": {
       const prompt = params.prompt[0].text;
+      if (prompt === "/usage") {
+        appendFileSync(".usage-queries", "u");
+        if (process.env.BRIDGE_TEST_USAGE === "tool") {
+          return update(sessionId, { sessionUpdate: "tool_call", toolCallId: "unexpected" });
+        }
+        if (process.env.BRIDGE_TEST_USAGE === "permission") {
+          return send({ id: ++nextPermission, method: "session/request_permission", params: { sessionId } });
+        }
+        if (process.env.BRIDGE_TEST_USAGE === "cancel") return reply({ stopReason: "cancelled" });
+        if (process.env.BRIDGE_TEST_USAGE !== "text") {
+          update(sessionId, { sessionUpdate: "usage_update", used: 33, size: 128 });
+        }
+        text(sessionId, "agent", "### Session\n- Context: 32 / 128 tokens (25%)\n- Total ");
+        text(sessionId, "agent", "tokens: 12,345 (input: 123, output: 12222)\n\n### Quota\nprivate quota report");
+        return reply({ stopReason: "end_turn" });
+      }
       if (prompt.endsWith("unexpected mode change")) {
         update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
         return;
@@ -138,7 +196,8 @@ lines.on("line", (line) => {
       if (prompt === "evidence") {
         text(sessionId, "agent", "Working…");
         update(sessionId, { sessionUpdate: "plan", entries: [{ content: "Test", status: "in_progress", priority: "high" }] });
-        update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
+        update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200,
+          _meta: { antigravity: { turnUsage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 } } } });
         update(sessionId, { sessionUpdate: "tool_call", toolCallId: "cmd", kind: "execute", rawInput: { command: "npm test" } });
         update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "cmd", status: "completed", rawOutput: { exitCode: 0, stdout: "passed" } });
         update(sessionId, { sessionUpdate: "tool_call", toolCallId: "edit", kind: "edit", status: "completed",

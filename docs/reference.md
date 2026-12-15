@@ -2,11 +2,11 @@
 
 [English](../README.md) · [简体中文](../README.zh-CN.md)
 
-让本机 Codex 把一项任务交给 Google Antigravity，收回进度、权限请求和执行结果。Codex 插件自带本地 stdio MCP，通过官方 `agy acp --sandbox` 运行反重力。需要 Node.js 20+ 和带 ACP 的 Antigravity CLI，本机验证版本为 `1.5.25`。插件包含 [antigravity-collab](../skills/antigravity-collab/SKILL.md)，用于独立审查、疑难问题诊断、方案讨论和授权开发。
+让本机 Codex 把一项任务交给 Google Antigravity，收回进度、权限请求和执行结果。Codex 插件自带本地 stdio MCP，通过官方 `agy acp --sandbox` 运行反重力。需要 Node.js 20+ 和 Antigravity CLI 1.5.31+。插件包含 [antigravity-collab](../skills/antigravity-collab/SKILL.md)，用于独立审查、疑难问题诊断、方案讨论和授权开发。
 
 ## 从 GitHub 安装
 
-1. 安装 Node.js 20+ 和官方 Antigravity CLI。运行 `agy`，用自己的账户登录。用 `agy acp --help` 检查 ACP 是否可用。
+1. 安装 Node.js 20+ 和官方 Antigravity CLI。运行 `agy --version` 确认版本至少为 1.5.31，再运行 `agy`，用自己的账户登录。
 2. 将这个仓库加入 Codex 的插件源并安装插件。
 
 ```sh
@@ -15,7 +15,8 @@ codex plugin add antigravity-bridge@antigravity-bridge
 codex plugin list --marketplace antigravity-bridge
 ```
 
-3. 在 Codex 中说「让反重力独立审查当前改动，核实后由你修复确实存在的问题，再请它复审」。也可以要求只给诊断或方案。Codex 会话需允许交互确认，例如 `approval_policy = "on-request"`。
+3. 若要启用本地协作提醒，在 Codex 桌面端「设置 → Hooks」或 CLI 的 `/hooks` 中检查本插件的两个钩子，确认信任后新开会话。脚本更新后可能需要重新检查。
+4. 在 Codex 中说「让反重力独立审查当前改动，核实后由你修复确实存在的问题，再请它复审」。也可以要求只给诊断或方案。Codex 会话需允许交互确认，例如 `approval_policy = "on-request"`。
 
 ## 选择工作目录
 
@@ -41,8 +42,23 @@ codex plugin list --marketplace antigravity-bridge
 
 触发条件由 Codex 根据任务判断。用户已经授权的工作可以在原范围内继续，明确拒绝后不重复提议。普通文档、格式调整和简单改动通常由 Codex 直接完成。
 
+### 主动协作检查
+
+在支持[本地插件钩子](https://learn.chatgpt.com/docs/hooks)的 Codex 环境中，`suggest` 模式会在以下节点向模型补充内部提醒。
+
+| 事件 | 检查内容 |
+| --- | --- |
+| `UserPromptSubmit` | 结合前文理解「可以做」等简短续接。涉及重要取舍时在首次编辑前考虑设计讨论，连续两轮调查无进展时考虑独立诊断。 |
+| `PostToolUse` · `update_plan` | 计划初建时检查设计取舍，全部步骤完成时检查是否还需要审查。 |
+| `PostToolUse` · `apply_patch` | 修改代码后提醒 Codex 在交付前检查整轮变更。只改 Markdown、RST 或 TXT 时跳过这条提醒。 |
+
+钩子只返回固定提示，不读取会话记录，不保存或转发输入，不调用模型，不拦截操作。是否提议仍由 Codex 结合上下文判断。同意开发本身不代表授权委托，已做设计讨论也不能替代代码审查。`on-request` 模式下钩子静默。
+
+云端编排、未信任钩子或单独配置 MCP 时不会运行这些本地插件检查。通过 shell 等其他方式写文件不会触发补丁提醒。插件的 MCP 指令和 Skill 仍会提示 Codex 在规划、排查和交付时检查协作需求。
+
 ## 升级说明
 
+- **0.8.0** 增加规划和交付前的本地协作提醒，支持按需查询账户配额、上下文和累计 token，按历史回复分叉，发现 ACP 会话命令。请先升级到 [agy 1.5.31](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.31) 或更新版本。
 - **0.7.1** 审查提示词与协作 Skill 补齐两条收敛纪律：常规迭代默认不翻无关历史旧账（直接依赖、触发/暴露缺陷或破坏不变量的旧代码及显式重构除外），修复复审仅核查增量 diff 并执行问题范围冻结（Issue Freeze）。
 - **0.7** 细化独立评估与复核流程。咨询回合没有文字答复时返回 `incomplete`，保留 ACP 原始的 `stopReason`。审查工具也可传入 `additionalDirectories`，需 ACP 声明支持。
 
@@ -78,8 +94,9 @@ approval_mode = "prompt"
 
 | 工具 | 用法 |
 | --- | --- |
-| `antigravity_capabilities` | 检查本机 ACP 和会话能力。传 `cwd` 检查具体目录。 |
-| `antigravity_session_options` | 打开并关闭一个空会话，不发送提示词。返回模型、模式和思考等级的可选值。可传 `model` 查询该模型的等级。 |
+| `antigravity_capabilities` | 仅初始化 ACP，返回 CLI 版本和能力。传 `cwd` 检查具体目录。 |
+| `antigravity_session_options` | 打开并关闭一个空会话，不发送提示词。返回模型、模式、思考等级和 `availableCommands` 命令名列表。可传 `model` 查询该模型的等级。 |
+| `antigravity_usage` | 查询账户配额。可传 `sessionId` 同时查询会话用量，传 `refresh: true` 刷新账户配额。 |
 | `antigravity_session_list` | 按 `cwd` 分页列出保存的 CLI 会话，可在每页按标题或 ID 筛选。 |
 | `antigravity_session_read` | 读取活动回合或通过 ACP 回放已保存会话，附上可用的工具摘要。 |
 | `antigravity_delegate` | 发送任务，支持 `new`、`resume`、`fork`。 |
@@ -89,6 +106,34 @@ approval_mode = "prompt"
 | `antigravity_turn_interrupt` | 中断执行并作废待审批请求。 |
 | `antigravity_pending_approvals` | 查看当前进程的待审批操作和一次性选项。 |
 | `antigravity_approval_respond` | 根据用户的决定允许一次或拒绝一次。 |
+
+### 用量查询与能力发现
+
+仅查账户时运行 `node bridge.mjs call antigravity_usage --root /absolute/path/to/project`，或在 MCP 工具中传入 `cwd`。需要同时查会话时，补充原会话的 `sessionId`。
+
+- `source: "account"` 通过 `agy usage --json` 读取 `quota`。每项包含模型组 `group`、周期 `window`、剩余比例 `remainingRatio`、可用时的剩余次数 `remainingCount` 和重置时间 `resetAt`。同一 MCP 进程缓存最近一次成功结果 60 秒，切换目录或 CLI 路径会失效。查看 `quotaCached` 和毫秒时间戳 `quotaFetchedAt` 判断新鲜度。切换账户后传 `refresh: true`。
+- `source: "session"` 在空闲会话里查询已声明的 `/usage`，无需模型调用。未收到命令声明时返回 `USAGE_UNAVAILABLE`。查询沿用目录校验和会话锁，不创建桥接回合，不记录报告。若账户配额单独获取失败，保留会话数据并返回 `quota: null` 和 `quotaError`。
+- `source: "live"` 从当前 MCP 实例正在执行的会话读取内存快照，不向活动会话发送指令。此时 `sessionTokens` 为 `null`。日常进度轮询直接使用 `antigravity_turn_status`。
+- `context` 包含 `used`、`size` 和占用比例 `ratio`。优先采用 ACP 事件（`contextSource: "usage_update"`），缺失时解析会话报告（`"report"`）。`sessionTokens` 是报告中的累计 token，包括续接和分叉继承的历史。单轮统计见回合的 `tokenUsage`。无法确认的数字返回 `null`。
+
+`antigravity_capabilities` 中的 `prompt.audio`、`prompt.embeddedContext`、`mcp.http` 和 `turnUsage` 描述上游 ACP 能力。0.8.0 的委托参数仍仅支持图片附件，未开放 HTTP MCP 透传。会话命令通过 `antigravity_session_options` 查看，`availableCommands` 为 `null` 表示两秒内未收到列表。
+
+### 从指定回复分叉
+
+从 `antigravity_session_read` 返回的 `messages` 中选择一条 `role: "assistant"` 的 `messageId`，也可以使用回合结果的 `lastAssistantMessageId`。将原工作目录、会话 ID 和选中的消息 ID 传给 `antigravity_delegate`。
+
+```json
+{
+  "cwd": "/absolute/path/to/project",
+  "mode": "fork",
+  "sessionId": "<原会话 ID>",
+  "forkFromMessageId": "<助手消息 ID>",
+  "purpose": "design",
+  "prompt": "基于首轮审查的发现，评估另一种修复方案。"
+}
+```
+
+分支包含目标消息所在的完整回合，不包含之后的讨论。省略 `forkFromMessageId` 时从末尾分叉。结果中的 `forkedFromSessionId` 和 `forkedFromMessageId` 可用于核对来源。指定的 ID 无效时查询原会话历史，不会自动改用末尾。分叉共享工作目录，文件状态不会回滚。
 
 ### 委托和复审
 
@@ -139,8 +184,11 @@ Codex 对照代码、差异和测试核实关键结论。证据充分即可结�
 node bridge.mjs --help
 node bridge.mjs doctor --root /absolute/path/to/your-project
 npm test
+ANTIGRAVITY_BRIDGE_HOOKS=1 npm run test:live
 ANTIGRAVITY_BRIDGE_LIVE=1 npm run test:live
 ANTIGRAVITY_BRIDGE_LIVE=1 ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local npm run test:live
 ```
 
-离线测试使用模拟的 ACP 进程。实时测试通过实际的 `codex app-server` 加载 MCP，在临时目录执行文件任务、核对权限请求、阅读会话历史并续接。设置 `ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local` 会在临时 Codex 主目录安装当前源码，额外验证 Skill 发现、表单、模型查询和支持时的会话分叉。实时测试使用当前机器已登录的 Antigravity，因而需要访问它的本地会话缓存和服务。
+离线测试使用模拟的 ACP 进程。单独设置 `ANTIGRAVITY_BRIDGE_HOOKS=1` 时，在临时 Codex 主目录安装当前源码，用 `hooks/list` 验证发现结果，不更改信任状态或启动模型回合。
+
+设置 `ANTIGRAVITY_BRIDGE_LIVE=1` 时，通过实际的 `codex app-server` 加载 MCP，在临时目录执行文件任务、核对权限请求、阅读会话历史并续接。设置 `ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local` 会在临时 Codex 主目录安装当前源码，额外验证 Skill 发现、表单、模型查询和会话分叉。实时测试使用当前机器已登录的 Antigravity，因而需要访问它的本地会话缓存和服务。

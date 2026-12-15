@@ -8,7 +8,7 @@
 
 ```text
 Install Antigravity Bridge in Codex so I can delegate tasks to Antigravity.
-Check for Node.js 20+ and the Codex CLI. Run agy acp --help to verify ACP support.
+Check for Node.js 20+, the Codex CLI and Antigravity CLI 1.5.31+ (agy --version).
 Run these commands and confirm the plugin is enabled.
 Skip the first command if the marketplace is already registered.
 
@@ -17,7 +17,7 @@ codex plugin add antigravity-bridge@antigravity-bridge
 codex plugin list --marketplace antigravity-bridge
 ```
 
-Run `agy` to sign in to Antigravity. Then open a new Codex session and try this prompt.
+Run `agy` to sign in to Antigravity. To enable local reminders, review and trust this plugin’s `UserPromptSubmit` and `PostToolUse` hooks in Codex Settings → Hooks or the CLI’s `/hooks`. Then open a new Codex session and try this prompt.
 
 > Ask Antigravity to review my uncommitted changes independently. Verify each finding yourself and report only issues you can reproduce, with file names and line numbers.
 
@@ -26,6 +26,8 @@ Run `agy` to sign in to Antigravity. Then open a new Codex session and try this 
 By default, the plugin prompts Codex to suggest collaboration after risky changes, after two rounds of troubleshooting without progress, or before a major design decision. Delegation requires your authorization. Set `collaboration` to `on-request` to turn off suggestions.
 
 - **Recheck a fix** in the original Antigravity review session by sending only the incremental fix diff since the prior review after Codex updates the patch.
+- **Explore a different approach** by forking after a specific assistant reply. The branch excludes later turns and shares the working directory.
+- **Check remaining quota** before a large review, or inspect an idle session’s context and cumulative tokens before resuming it.
 - **Investigate a flaky test** by giving Antigravity the logs and reproduction steps, then comparing its diagnosis with Codex’s.
 - **Work in parallel** by having Antigravity write regression tests in a separate Git worktree while Codex fixes the bug.
 

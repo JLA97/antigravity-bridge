@@ -8,7 +8,7 @@
 
 ```text
 请在 Codex 里安装 Antigravity Bridge，让 Codex 能把任务交给本机的 Antigravity。
-先检查 Node.js 20+ 和 Codex CLI，再运行 agy acp --help 确认支持 ACP。
+先检查 Node.js 20+ 和 Codex CLI，再运行 agy --version 确认 Antigravity CLI 为 1.5.31 或更高版本。
 用下面的命令安装并确认插件已启用。已添加插件源时跳过第一条。
 
 codex plugin marketplace add JLA97/antigravity-bridge
@@ -16,7 +16,7 @@ codex plugin add antigravity-bridge@antigravity-bridge
 codex plugin list --marketplace antigravity-bridge
 ```
 
-首次使用时，运行 `agy` 登录 Antigravity。然后新开一个 Codex 会话，试试这样说。
+首次使用时，运行 `agy` 登录 Antigravity。要启用本地协作提醒，请在 Codex 桌面端「设置 → Hooks」或 CLI 的 `/hooks` 中检查并信任本插件的 `UserPromptSubmit` 和 `PostToolUse`。然后新开一个 Codex 会话，试试这样说。
 
 > 请 Antigravity 独立审查当前未提交的改动。你再逐条核实，只报告能复现的问题，附上文件名和行号。
 
@@ -25,6 +25,8 @@ codex plugin list --marketplace antigravity-bridge
 默认情况下，插件会提示 Codex 在高风险改动后、连续两轮排查无进展时，或重大设计决策前提议邀请反重力。获得你的授权后才会委托。将 `collaboration` 设为 `on-request` 可以关闭主动提议。
 
 - Codex 修复问题后，请 Antigravity 回到原来的审查会话，**仅针对修复增量复查是否有效且无新回归**。
+- **从指定回复分叉**，沿用首轮审查结论尝试另一种方案。分支不带后续讨论，仍共享工作目录。
+- 大型审查前**查看账户剩余额度**，续接长会话前查看上下文占用和累计 token。
 - 测试偶尔失败时，把日志和复现步骤交给 Antigravity **独立排查**，再对照 Codex 的诊断结果。
 - 需要**并行开发**时，让 Antigravity 在独立的 Git worktree 里补回归测试，同时由 Codex 修复缺陷。
 

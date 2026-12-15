@@ -18,7 +18,7 @@ async function installLocalPlugin(t, cwd) {
   const source = path.join(home, "marketplace");
   await mkdir(source);
   const configPath = path.join(home, "bridge-config.json");
-  for (const entry of ["plugin.json", ".agents/plugins", "package.json", "lib", "skills", "bridge.mjs"]) {
+  for (const entry of ["plugin.json", ".agents/plugins", "package.json", "lib", "skills", "hooks", "bridge.mjs"]) {
     await cp(path.join(path.dirname(launcher), entry), path.join(source, entry), { recursive: true });
   }
   const manifest = JSON.parse(await readFile(new URL("../mcp.json", import.meta.url)));
@@ -30,6 +30,30 @@ async function installLocalPlugin(t, cwd) {
   execFileSync(codex, ["plugin", "add", pluginId], { cwd, env });
   return { pluginId, env };
 }
+
+test("local plugin exposes collaboration hooks to Codex without requiring an agent turn", {
+  skip: process.env.ANTIGRAVITY_BRIDGE_HOOKS !== "1" && "set ANTIGRAVITY_BRIDGE_HOOKS=1 to probe Codex plugin hooks",
+}, async (t) => {
+  const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), "bridge-hook-probe-")));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { pluginId, env } = await installLocalPlugin(t, cwd);
+  const host = startRpc(codex, ["-c", "plugins={" + JSON.stringify(pluginId) + "={enabled=true}}", "app-server", "--stdio"], { cwd, env });
+  try {
+    await host.request("initialize", {
+      clientInfo: { name: "antigravity_bridge_hooks", version: "0.8.0" },
+      capabilities: { experimentalApi: true },
+    });
+    host.notify("initialized");
+    const { thread } = await host.request("thread/start", { cwd, ephemeral: true });
+    const { data: [entry] } = await host.request("hooks/list", { threadId: thread.id });
+    assert.deepEqual(entry.errors, []);
+    const hooks = entry.hooks.filter((hook) => hook.source === "plugin" && hook.sourcePath.includes("antigravity-bridge"));
+    assert.deepEqual(hooks.map((hook) => hook.eventName).sort(), ["postToolUse", "userPromptSubmit"], JSON.stringify(entry));
+    t.diagnostic(hooks.map((hook) => hook.eventName + " " + hook.trustStatus).join(", "));
+  } finally {
+    await host.stop();
+  }
+});
 
 test("Codex app-server calls the bridge over MCP and Antigravity executes and resumes a task", {
   skip: process.env.ANTIGRAVITY_BRIDGE_LIVE !== "1" && "set ANTIGRAVITY_BRIDGE_LIVE=1 to use the signed-in local agent",
@@ -125,6 +149,8 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   assert.equal(capabilities.session.resume, true);
   if (selected === "local") {
     const choices = await call("antigravity_session_options", { cwd });
+    assert.ok(choices.availableCommands?.includes("usage"));
+    assert.equal(capabilities.session.forkFromMessageId, true);
     assert.ok(choices.model?.value);
     assert.ok(choices.executionMode.choices.some((entry) => entry.value === "plan"));
   }
@@ -160,15 +186,30 @@ test("Codex app-server calls the bridge over MCP and Antigravity executes and re
   }), "continued.txt");
   assert.equal(second.sessionId, first.sessionId);
   assert.match(second.response, /bridge-indigo-641/);
-  if (selected === "local" && capabilities.session.fork) {
+  if (selected === "local") {
+    const point = history.messages.findLast((message) => message.role === "assistant" && message.text.includes(value));
+    assert.ok(point.messageId);
+    assert.equal(point.messageId, first.lastAssistantMessageId);
+    const before = await call("antigravity_session_read", { cwd, sessionId: first.sessionId });
+    const usage = await call("antigravity_usage", { cwd, sessionId: first.sessionId });
+    assert.equal(usage.source, "session");
+    assert.ok(usage.context?.size > 0);
+    assert.ok(usage.sessionTokens > 0);
+    const after = await call("antigravity_session_read", { cwd, sessionId: first.sessionId });
+    assert.deepEqual(after.messages, before.messages);
     const forked = await finish(await call("antigravity_delegate", {
       cwd, mode: "fork", sessionId: first.sessionId, purpose: "review",
-      prompt: "Independently check that the two previous answers agree. Return the exact repeated value only. Do not call tools.",
+      forkFromMessageId: point.messageId,
+      prompt: "Return only the exact value from your previous answer. Do not call tools.",
       waitTimeoutMs: 0,
     }));
     assert.notEqual(forked.sessionId, first.sessionId);
+    assert.equal(forked.forkedFromMessageId, point.messageId);
     assert.equal(forked.executionMode, "plan");
     assert.match(forked.response, /bridge-indigo-641/);
+    const branch = await call("antigravity_session_read", { cwd, sessionId: forked.sessionId });
+    assert.ok(branch.messages.some((entry) => entry.role === "assistant" && entry.text === point.text));
+    assert.ok(!branch.messages.some((entry) => entry.role === "user" && entry.text.includes("continued.txt")));
     const recent = await call("antigravity_turn_list", { cwd });
     assert.ok(recent.turns.some((entry) => entry.turnId === forked.turnId));
     t.diagnostic("Forked review completed in plan mode.");

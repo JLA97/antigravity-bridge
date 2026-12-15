@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { startRpc } from "./rpc-client.mjs";
+import { checkpoint } from "../lib/collaboration.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = fileURLToPath(new URL("./fixture-agy.mjs", import.meta.url));
@@ -75,6 +77,8 @@ test("plugin suggests collaboration by default and honors an explicit on-request
     assert.match(instructions, /Offer an independent review/);
     assert.match(instructions, /two inconclusive investigations/);
     assert.match(instructions, /before major decisions/);
+    assert.match(instructions, /before the first edit/);
+    assert.match(instructions, /Before delivery/);
     assert.match(instructions, /do not repeat a declined offer/);
     assert.match(instructions, /Delegate only with user authorization/);
   }
@@ -82,6 +86,68 @@ test("plugin suggests collaboration by default and honors an explicit on-request
   assert.doesNotMatch(instructions, /Offer an independent review/);
   assert.match(instructions, /Delegate only when the user requests or has authorized it/);
   assert.match(instructions, /Withhold your theory/);
+});
+
+test("bundled reminders cover short continuations and edits without replaying input or triggering delegation", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "bridge hook test "));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const config = path.join(temp, "config.json");
+  const plugin = JSON.parse(await readFile(path.join(root, "plugin.json")));
+  const manifest = JSON.parse(await readFile(path.join(root, plugin.extensions["com.openai"].hooks)));
+  assert.deepEqual(Object.keys(manifest.hooks).sort(), ["PostToolUse", "UserPromptSubmit"]);
+  const prompt = { hook_event_name: "UserPromptSubmit", prompt: "可以做 0.8.0", transcript_path: "private transcript" };
+  const patch = { hook_event_name: "PostToolUse", tool_name: "apply_patch",
+    tool_input: { command: "*** Begin Patch\n*** Update File: private.ts\n+secret\n*** End Patch" } };
+  function invoke(event, raw) {
+    const [group] = manifest.hooks[event.hook_event_name];
+    if (event.tool_name) assert.match(event.tool_name, new RegExp(group.matcher));
+    const [handler] = group.hooks;
+    assert.equal(handler.type, "command");
+    assert.equal(handler.command, 'node "${PLUGIN_ROOT}/hooks/check.mjs"');
+    const result = spawnSync(process.execPath, [path.join(root, "hooks/check.mjs")], {
+      cwd: temp, env: { ...process.env, ANTIGRAVITY_BRIDGE_CONFIG: config, ANTIGRAVITY_BIN: fixture },
+      input: raw ?? JSON.stringify(event), encoding: "utf8", timeout: handler.timeout * 1000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    if (!result.stdout) return "";
+    const output = JSON.parse(result.stdout);
+    assert.deepEqual(Object.keys(output), ["hookSpecificOutput"]);
+    assert.equal(output.hookSpecificOutput.hookEventName, event.hook_event_name);
+    assert.doesNotMatch(result.stdout, /可以做|private|secret|permissionDecision|decision":/);
+    return output.hookSpecificOutput.additionalContext;
+  }
+  const planning = invoke(prompt);
+  assert.match(planning, /short follow-ups/);
+  assert.match(planning, /before the first edit/);
+  assert.match(planning, /two inconclusive investigations/);
+  assert.match(planning, /Approval to implement alone does not authorize sharing/);
+  assert.match(planning, /Skip routine edits/);
+  assert.match(planning, /do not repeat a declined offer/);
+  const delivery = invoke(patch);
+  assert.match(delivery, /Before delivery/);
+  assert.match(delivery, /even if design was discussed/);
+  assert.equal(invoke(prompt, "{"), "");
+  await writeFile(config, '{"collaboration":"on-request"}');
+  assert.equal(invoke(prompt), "");
+  assert.equal(invoke(patch), "");
+  await writeFile(config, "{");
+  assert.equal(invoke(prompt), "");
+  assert.deepEqual(await readdir(temp), ["config.json"]);
+});
+
+test("checkpoints distinguish plan phases, skip documentation patches and ignore unrelated events", () => {
+  const after = (tool_name, tool_input) => checkpoint({ hook_event_name: "PostToolUse", tool_name, tool_input });
+  const plan = (...statuses) => after("update_plan", { plan: statuses.map((status) => ({ status })) });
+  assert.match(plan("in_progress", "pending").hookSpecificOutput.additionalContext, /design input/);
+  assert.equal(plan("completed", "in_progress"), undefined);
+  assert.match(plan("completed", "completed").hookSpecificOutput.additionalContext, /independent review/);
+  assert.equal(plan(), undefined);
+  assert.equal(after("apply_patch", { command: "*** Update File: docs/a.md\n*** Add File: notes.txt" }), undefined);
+  assert.ok(after("apply_patch", { command: "*** Update File: docs/a.md\n*** Move to: app.js" }));
+  assert.equal(after("Bash", { command: "git status" }), undefined);
+  assert.equal(checkpoint({ hook_event_name: "UserPromptSubmit", agent_id: "sub", prompt: "review" }), undefined);
+  assert.equal(checkpoint({ hook_event_name: "Stop" }), undefined);
 });
 
 test("installed plugin uses auto for new tasks and preserves an explicit mode on resume", async (t) => {
@@ -232,6 +298,28 @@ test("optional plugin settings still validate and the executable can change with
   await call("capabilities", { cwd }, "AGY_NOT_FOUND");
   await writeFile(configPath, JSON.stringify({ agy: fixture }));
   assert.equal((await call("capabilities", { cwd })).agent.name, "ACP fixture");
+});
+
+test("historical fork provenance survives restart without storing quota or session reports", async (t) => {
+  const { call, cwd, rpc } = await startPlugin(t);
+  await call("usage", {}, "CWD_REQUIRED");
+  const first = await call("review_start");
+  const branch = await call("delegate", {
+    sessionId: first.sessionId, mode: "fork", forkFromMessageId: first.lastAssistantMessageId, prompt: "alternative",
+  });
+  const report = await call("usage", { cwd, sessionId: branch.sessionId });
+  assert.equal(report.sessionTokens, 12345);
+  await rpc.stop();
+  const next = await startPlugin(t, { reuse: cwd });
+  const recovered = await next.call("turn_status", { turnId: branch.turnId });
+  assert.equal(recovered.forkedFromMessageId, first.lastAssistantMessageId);
+  assert.equal(recovered.forkedFromSessionId, first.sessionId);
+  assert.equal(recovered.executionMode, "plan");
+  const state = path.join(cwd, "state");
+  const files = await readdir(state);
+  assert.equal(files.length, 2);
+  const contents = await Promise.all(files.map((file) => readFile(path.join(state, file), "utf8")));
+  assert.doesNotMatch(contents.join(""), /usage|quota|sessionTokens|alternative/i);
 });
 
 test("restart recovers metadata and review policy, without saving prompts or resurrecting pending operations", async (t) => {
