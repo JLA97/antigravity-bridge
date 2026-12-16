@@ -48,16 +48,19 @@ codex plugin list --marketplace antigravity-bridge
 
 | 事件 | 检查内容 |
 | --- | --- |
-| `UserPromptSubmit` | 结合前文理解「可以做」等简短续接。涉及重要取舍时在首次编辑前考虑设计讨论，连续两轮调查无进展时考虑独立诊断。 |
-| `PostToolUse` · `update_plan` | 计划初建时检查设计取舍，全部步骤完成时检查是否还需要审查。 |
-| `PostToolUse` · `apply_patch` | 修改代码后提醒 Codex 在交付前检查整轮变更。只改 Markdown、RST 或 TXT 时跳过这条提醒。 |
+| `UserPromptSubmit` | 结合前文理解「可以做」等简短续接。首次编辑前检查重大设计取舍，两轮排查无进展时寻求诊断，高风险变更交付前寻求独立审查。 |
+| `PostToolUse` · `update_plan` | 存在进行中步骤且没有已完成步骤时提醒设计讨论。全部完成时提醒审查。全待办和中间进度更新保持静默。 |
+| `PostToolUse` · `apply_patch` | 提醒在交付前检查整轮变更。仅涉及文档（`.md`、`.mdx`、`.rst`、`.txt`）或常见 JS/TS 测试文件（如 `.test.mjs`、`.spec.tsx`）时跳过。混合补丁和移动文件同时检查所有路径。 |
 
-钩子只返回固定提示，不读取会话记录，不保存或转发输入，不调用模型，不拦截操作。是否提议仍由 Codex 结合上下文判断。同意开发本身不代表授权委托，已做设计讨论也不能替代代码审查。`on-request` 模式下钩子静默。
+满足协作条件时，提醒要求 Codex 在已有授权范围内调用反重力，缺少授权时询问一次，等待答复或已被拒绝时不重复询问。同意开发本身不代表授权委托，已做设计讨论也不能替代代码审查。
+
+钩子只返回固定提示，不读取会话记录，不保存或转发输入，不调用模型，不拦截操作。每次仅判断当前事件，工具明确返回 `success: false` 时跳过。连续的代码补丁仍可能重复触发提醒。实际判断和执行由 Codex 完成，钩子无法保证协作一定发生。`on-request` 模式下钩子静默。
 
 云端编排、未信任钩子或单独配置 MCP 时不会运行这些本地插件检查。通过 shell 等其他方式写文件不会触发补丁提醒。插件的 MCP 指令和 Skill 仍会提示 Codex 在规划、排查和交付时检查协作需求。
 
 ## 升级说明
 
+- **0.8.1** 缩短两个钩子的提示，明确协作时机和授权动作，减少计划和纯测试补丁的重复提醒。新增可选的 Codex 模型行为测试。
 - **0.8.0** 增加规划和交付前的本地协作提醒，支持按需查询账户配额、上下文和累计 token，按历史回复分叉，发现 ACP 会话命令。请先升级到 [agy 1.5.31](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.31) 或更新版本。
 - **0.7.1** 审查提示词与协作 Skill 补齐两条收敛纪律：常规迭代默认不翻无关历史旧账（直接依赖、触发/暴露缺陷或破坏不变量的旧代码及显式重构除外），修复复审仅核查增量 diff 并执行问题范围冻结（Issue Freeze）。
 - **0.7** 细化独立评估与复核流程。咨询回合没有文字答复时返回 `incomplete`，保留 ACP 原始的 `stopReason`。审查工具也可传入 `additionalDirectories`，需 ACP 声明支持。
@@ -185,10 +188,13 @@ node bridge.mjs --help
 node bridge.mjs doctor --root /absolute/path/to/your-project
 npm test
 ANTIGRAVITY_BRIDGE_HOOKS=1 npm run test:live
+ANTIGRAVITY_BRIDGE_BEHAVIOR=1 npm run test:behavior
 ANTIGRAVITY_BRIDGE_LIVE=1 npm run test:live
 ANTIGRAVITY_BRIDGE_LIVE=1 ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local npm run test:live
 ```
 
 离线测试使用模拟的 ACP 进程。单独设置 `ANTIGRAVITY_BRIDGE_HOOKS=1` 时，在临时 Codex 主目录安装当前源码，用 `hooks/list` 验证发现结果，不更改信任状态或启动模型回合。
+
+行为测试需要已登录的 Codex，会消耗模型额度。每次在五个独立的只读临时会话里回放钩子生成的开发者指令。设计、诊断和审查场景核对模拟 ACP 任务的用途、Plan 模式和完成状态。另两个场景检查未授权时是否先询问、常规任务是否跳过。测试只为临时 MCP 服务开放四个模拟工具，不调用真实 agy，不更改本机钩子信任。模型输出可能波动，单次通过不能保证长期触发率，也不能验证宿主是否实际注入了提醒。
 
 设置 `ANTIGRAVITY_BRIDGE_LIVE=1` 时，通过实际的 `codex app-server` 加载 MCP，在临时目录执行文件任务、核对权限请求、阅读会话历史并续接。设置 `ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local` 会在临时 Codex 主目录安装当前源码，额外验证 Skill 发现、表单、模型查询和会话分叉。实时测试使用当前机器已登录的 Antigravity，因而需要访问它的本地会话缓存和服务。

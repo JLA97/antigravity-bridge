@@ -1,6 +1,6 @@
 {
   "name": "antigravity-bridge",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "description": "Local MCP bridge from Codex to the official Antigravity ACP server",
@@ -8,6 +8,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test test/bridge.test.mjs test/plugin.test.mjs",
-    "test:live": "node --test test/live.test.mjs"
+    "test:live": "node --test test/live.test.mjs",
+    "test:behavior": "node --test test/behavior.test.mjs"
   }
 }

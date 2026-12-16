@@ -95,7 +95,7 @@ test("bundled reminders cover short continuations and edits without replaying in
   const plugin = JSON.parse(await readFile(path.join(root, "plugin.json")));
   const manifest = JSON.parse(await readFile(path.join(root, plugin.extensions["com.openai"].hooks)));
   assert.deepEqual(Object.keys(manifest.hooks).sort(), ["PostToolUse", "UserPromptSubmit"]);
-  const prompt = { hook_event_name: "UserPromptSubmit", prompt: "可以做 0.8.0", transcript_path: "private transcript" };
+  const prompt = { hook_event_name: "UserPromptSubmit", prompt: "可以做 0.8.1", transcript_path: "private transcript" };
   const patch = { hook_event_name: "PostToolUse", tool_name: "apply_patch",
     tool_input: { command: "*** Begin Patch\n*** Update File: private.ts\n+secret\n*** End Patch" } };
   function invoke(event, raw) {
@@ -118,15 +118,28 @@ test("bundled reminders cover short continuations and edits without replaying in
     return output.hookSpecificOutput.additionalContext;
   }
   const planning = invoke(prompt);
+  assert.ok(planning.length <= 400);
   assert.match(planning, /short follow-ups/);
   assert.match(planning, /before the first edit/);
-  assert.match(planning, /two inconclusive investigations/);
-  assert.match(planning, /Approval to implement alone does not authorize sharing/);
-  assert.match(planning, /Skip routine edits/);
-  assert.match(planning, /do not repeat a declined offer/);
+  assert.match(planning, /diagnosis after two stalled rounds/);
+  assert.match(planning, /independent review/);
+  assert.match(planning, /implementation consent alone/i);
+  assert.match(planning, /Skip routine/);
   const delivery = invoke(patch);
-  assert.match(delivery, /Before delivery/);
-  assert.match(delivery, /even if design was discussed/);
+  assert.match(delivery, /before delivery/i);
+  assert.match(delivery, /even after design/);
+  assert.doesNotMatch(delivery, /diagnosis/);
+  const design = invoke({ hook_event_name: "PostToolUse", tool_name: "update_plan",
+    tool_input: { plan: [{ status: "in_progress" }] } });
+  assert.doesNotMatch(design, /review|diagnosis/);
+  for (const reminder of [planning, design, delivery]) {
+    assert.match(reminder, /antigravity-collab/);
+    assert.match(reminder, /must/i);
+    assert.match(reminder, /authorized/i);
+    assert.match(reminder, /ask once/i);
+    assert.match(reminder, /declined/i);
+  }
+  assert.ok(design.length <= 230 && delivery.length <= 230);
   assert.equal(invoke(prompt, "{"), "");
   await writeFile(config, '{"collaboration":"on-request"}');
   assert.equal(invoke(prompt), "");
@@ -143,11 +156,27 @@ test("checkpoints distinguish plan phases, skip documentation patches and ignore
   assert.equal(plan("completed", "in_progress"), undefined);
   assert.match(plan("completed", "completed").hookSpecificOutput.additionalContext, /independent review/);
   assert.equal(plan(), undefined);
+  assert.equal(plan("pending", "pending"), undefined);
+  assert.equal(plan("unknown"), undefined);
   assert.equal(after("apply_patch", { command: "*** Update File: docs/a.md\n*** Add File: notes.txt" }), undefined);
   assert.ok(after("apply_patch", { command: "*** Update File: docs/a.md\n*** Move to: app.js" }));
   assert.equal(after("Bash", { command: "git status" }), undefined);
   assert.equal(checkpoint({ hook_event_name: "UserPromptSubmit", agent_id: "sub", prompt: "review" }), undefined);
   assert.equal(checkpoint({ hook_event_name: "Stop" }), undefined);
+});
+
+test("skip failed or test-only patches while retaining mixed edits and moves in either direction", () => {
+  const patch = (command, tool_response) => checkpoint({
+    hook_event_name: "PostToolUse", tool_name: "apply_patch", tool_input: { command }, tool_response,
+  });
+  const tests = "*** Add File: src/app.spec.ts\n*** Update File: test/plugin.test.mjs\n*** Delete File: docs/x.md";
+  assert.equal(patch(tests), undefined);
+  assert.equal(patch("*** Update File: src/app.ts", { success: false }), undefined);
+  assert.ok(patch(tests + "\n*** Update File: src/app.ts"));
+  assert.ok(patch("*** Update File: docs/x.txt\n*** Move to: src/app.js"));
+  assert.ok(patch("*** Update File: src/app.js\n*** Move to: test/app.test.js"));
+  assert.ok(patch("*** Update File: src/contest.js"));
+  assert.ok(patch("*** Update File: src/app.test.js\n*** Update File: .github/workflows/test.yml"));
 });
 
 test("installed plugin uses auto for new tasks and preserves an explicit mode on resume", async (t) => {
