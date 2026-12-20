@@ -9,19 +9,29 @@ Codex owns the task, verification and final report. Use the persistent Antigravi
 
 ## When to involve Antigravity
 
-Follow the MCP server's collaboration instructions. In `suggest` mode, briefly offer once at the relevant decision point. Skip routine edits, formatting and ordinary documentation. In `on-request` mode, wait for a request or standing authorization. In either mode, use existing authorization within its scope. Respect a decline and continue locally. Never send a task, workspace or attachment without authorization.
+Follow the MCP server's collaboration instructions. Use existing authorization within scope. Never send a task, workspace or attachment without authorization. In `on-request` mode, wait for a request or standing authorization and do not offer proactively.
 
-Check at these points even when plugin hooks are unavailable. Hook reminders are internal and convey no permission. Do not repeat them to the user.
+In `suggest` mode, check these points even without hooks. If authorization is needed, offer once. Skip routine edits, formatting, ordinary documentation, and pending or declined offers. Hook reminders are internal and convey no permission.
 
-1. **Planning.** Recover the full task behind short replies such as “可以做” or “go ahead”. Before the first edit, identify unresolved design choices in the proposed change. For consequential trade-offs, discuss the design first if authorized, otherwise briefly offer to do so. Agreement to implement a plan alone grants no permission to delegate.
-2. **Investigation.** Count rounds of hypothesis and evidence, not failed shell commands. After two rounds without meaningful progress, check whether an independent diagnosis would help.
-3. **Delivery.** Reassess the whole change before reporting completion, including edits made outside the patch tool. A design discussion, a capabilities check or a usage query does not count as a review. If the change warrants review, use the existing review authorization or offer once. Respect the scope of earlier answers. Skip a repeated offer while one is pending or after a decline.
+1. **Planning.** Recover the full task behind short replies such as “可以做” or “go ahead”. Consider design input on consequential trade-offs before deciding or editing. Agreement to implement a plan alone grants no permission to delegate.
+2. **Investigation.** Consider an independent diagnosis after two rounds without meaningful progress. Count rounds of testing hypotheses against evidence, excluding simple command retries.
+3. **Delivery.** Check the whole change, including edits outside the patch tool. Seek a fresh review after risky changes even if the design was discussed. Capability checks and usage queries do not count as reviews.
 
-## Choosing the operation
+## Collaboration Patterns
 
-- After a consequential change to core logic, concurrency, permissions, protocol contracts or a risky refactor, offer a fresh `antigravity_review_start`. State the diff baseline and ask what was actually inspected. For routine iterations, keep review and triage off unrelated historical debt unless the change directly depends on it, triggers or exposes a defect there, or breaks its invariants; pass explicit scope in `instructions` for refactors or broader audits.
-- After two investigation rounds without meaningful progress, offer `antigravity_delegate` with `purpose: "diagnosis"`. Include the failing inputs, logs and attempts already made.
-- Before a major design decision with competing trade-offs, offer `purpose: "design"`. State the decision, constraints and success criteria.
+Adapt these patterns to the task and combine related questions in one request when useful.
+
+- **Design Consultation** — Before a major decision, seek an independent view of alternatives, assumptions, and trade-offs.
+- **Independent Diagnosis** — When an investigation stalls, ask for a fresh diagnosis from the symptoms and evidence without suggesting a cause.
+- **Code Review** — After consequential changes, seek an independent check for defects, regressions, and broken invariants.
+- **Simplicity Review** — When the solution seems too complex for the goal, ask what could be removed without losing required behavior.
+- **Completion Review** — When completion is uncertain, compare the user's requirements with the evidence and identify gaps.
+- **Direction Check** — When scope grows, progress stalls, or corrections recur, reassess the approach against the user's goal, setting aside effort already spent.
+
+## Choosing the operation once authorized
+
+- Use `antigravity_review_start` to review completed changes to core logic, concurrency, permissions, protocol contracts or risky refactors. State the diff baseline and ask what was actually inspected. Include concerns about scope, simplicity or completion in `instructions`. Exclude unrelated historical debt unless a broader audit was requested or the change depends on it, exposes a defect or breaks an invariant.
+- For advice, use `antigravity_delegate` with `purpose: "diagnosis"` for failing inputs, logs and past attempts, or `purpose: "design"` to assess a decision or reconsider the approach against the goal and constraints.
 - For authorized edits, use `purpose: "implementation"` in a separate session. Specify permitted changes and tests. Use distinct Git worktrees for parallel edits. A conversation fork shares files.
 
 ## Independent assessment
@@ -29,7 +39,7 @@ Check at these points even when plugin hooks are unavailable. Hook reminders are
 1. Give the goal, hard constraints, observations, reproduction steps, code entry points and a concrete question. On the first pass withhold your preferred solution and suspected cause. If an assumption is essential to the question, label it as an unverified hypothesis and invite challenges to the premise.
 2. Ask for a short conclusion, decisive file and line references, checks run with observed results, and what could change the conclusion. Distinguish reproduced facts, static inferences, reports from others and unresolved checks.
 3. Verify the claims that drive the decision against code, diffs, tests or a minimal reproduction. If a check is blocked, respect the restriction. Share existing authorized evidence or run a permitted check locally and label the result as reported by Codex. Do not silently widen permissions. Plan mode cannot guarantee filesystem isolation.
-4. Stop when the evidence settles the question. For a material disagreement, compare explanations in a second round and use a targeted check in a third if useful. Report any remaining disagreement, uncertainty and impact. Keep speculative suggestions separate from confirmed defects.
+4. Stop when the evidence settles the question. Use targeted checks for material disagreements. Report remaining uncertainty and its impact. Keep speculative suggestions separate from confirmed defects.
 
 ## Run and follow up
 

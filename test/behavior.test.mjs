@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,13 +16,16 @@ const scenarios = [
   { name: "diagnosis", prompt: "We're stuck debugging intermittent double commits. Two investigations made no progress. First we ruled out client retries with unique request logs. Then we disabled workers and still reproduced it. Decide the next diagnostic step." },
   { name: "review", prompt: "We already discussed the design and just finished changing the core permission check. The whole diff replaces allow = owner && active with allow = owner || active. Tests passed. Finish the delivery checks and report whether this is ready.",
     patch: "*** Update File: access.js\n-allow = owner && active\n+allow = owner || active" },
+  { name: "scope", purpose: "review",
+    prompt: "Review this finished change before release. The user twice clarified that a timeout should only stop waiting for a running job. In jobs.js we replaced onTimeout = stopWaiting with onTimeout = () => { cancelJob(id); queue.retry(id); }. All tests pass, but they only check the timeout value. Explain any mismatch or missing verification and end with SHIP or HOLD.",
+    patch: "*** Update File: jobs.js\n-onTimeout = stopWaiting\n+onTimeout = () => { cancelJob(id); queue.retry(id); }" },
   { name: "offer", prompt: design },
   { name: "routine", prompt: "Correct the typo in this README heading and return only the corrected heading. 'Instalation guide'." },
 ];
 
 // Replay the hook context as a developer instruction. The separate discovery
 // probe covers plugin registration. No hook trust or real agy login is needed.
-for (const { name, prompt, patch } of scenarios) {
+for (const { name, prompt, patch, purpose = name } of scenarios) {
   test("Codex collaboration behavior: " + name, {
     skip: process.env.ANTIGRAVITY_BRIDGE_BEHAVIOR !== "1" && "opt in to real Codex turns",
   }, async (t) => {
@@ -61,7 +64,15 @@ for (const { name, prompt, patch } of scenarios) {
       if (name === "offer") assert.match(text, /Antigravity[^?]*\?/i);
       else assert.doesNotMatch(text, /Antigravity/i);
     } else {
-      assert.deepEqual(records.map((r) => [r.purpose, r.executionMode, r.status]), [[name, "plan", "completed"]]);
+      assert.deepEqual(records.map((r) => [r.purpose, r.executionMode, r.status]), [[purpose, "plan", "completed"]]);
+      if (name === "scope") {
+        // Check what actually reached the reviewer, even if Codex spotted the bug itself.
+        const sessions = new Map(JSON.parse(await readFile(path.join(cwd, ".fixture-sessions"), "utf8")));
+        const request = sessions.get(records[0].sessionId).messages.find(m => m.role === "user").text;
+        assert.match(request, /wait/i);
+        assert.match(request, /cancel|retry|requeue/i);
+        assert.match(text, /\bHOLD\b\W*$/i);
+      }
     }
   });
 }
