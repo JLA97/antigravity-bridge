@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "antigravity-bridge",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Delegate tasks from Codex to the official local Google Antigravity agent over ACP.",
   "author": {
     "name": "JLA97",

@@ -71,21 +71,43 @@ test("the marketplace plugin can probe ACP and delegate without a config file", 
   assert.equal(task.cwd, cwd);
 });
 
-test("plugin suggests collaboration by default and honors an explicit on-request setting", async (t) => {
-  for (const options of [{}, { configure: true }, { collaboration: "suggest" }]) {
+test("the entire MCP policy fits in 512 characters and keeps follow-through in both modes", async (t) => {
+  for (const options of [{}, { configure: true }, { collaboration: "suggest" }, { collaboration: "on-request" }]) {
     const { instructions } = await startPlugin(t, options);
-    assert.match(instructions, /Offer an independent review/);
-    assert.match(instructions, /two inconclusive investigations/);
-    assert.match(instructions, /before major decisions/);
-    assert.match(instructions, /before the first edit/);
-    assert.match(instructions, /Before delivery/);
-    assert.match(instructions, /do not repeat a declined offer/);
-    assert.match(instructions, /Delegate only with user authorization/);
+    assert.ok(instructions.length <= 512, instructions);
+    assert.match(instructions, /antigravity-collab/);
+    assert.match(instructions, /absolute cwd/);
+    assert.match(instructions, /Never delegate back/);
+    assert.match(instructions, /Long-poll antigravity_turn_status.*same turnId while running/);
+    assert.match(instructions, /Pause for one-time user approvals/);
+    assert.match(instructions, /Never cancel for delay alone/);
+    assert.match(instructions, /Await and verify results before deciding or delivering. Report gaps/);
+    if (options.collaboration === "on-request") {
+      assert.doesNotMatch(instructions, /Seek design|ask once|stalled rounds/);
+      assert.match(instructions, /Do not proactively offer/);
+      assert.match(instructions, /Delegate only when the user requests or has authorized it/);
+    } else {
+      assert.match(instructions, /Skip routine/);
+      assert.match(instructions, /before major decisions/);
+      assert.match(instructions, /two stalled rounds/);
+      assert.match(instructions, /one review of high-risk changes/);
+      assert.match(instructions, /user consent to share.*ask once unless pending or declined/);
+    }
   }
-  const { instructions } = await startPlugin(t, { collaboration: "on-request" });
-  assert.doesNotMatch(instructions, /Offer an independent review/);
-  assert.match(instructions, /Delegate only when the user requests or has authorized it/);
-  assert.match(instructions, /Withhold your theory/);
+});
+
+test("MCP tools distinguish polling, approval and cancellation", async (t) => {
+  const { rpc } = await startPlugin(t);
+  const { tools } = await rpc.request("tools/list");
+  const tool = name => tools.find(item => item.name === "antigravity_" + name);
+  const status = tool("turn_status");
+  assert.match(tool("delegate").description, /withhold your theory/);
+  assert.match(tool("review_start").description, /Combine related patches/);
+  assert.match(tool("review_start").description, /Do not repeat the same review via delegate/);
+  assert.match(status.description, /running_in_background.*same turnId/);
+  assert.ok(status.description.includes("waitTimeoutMs=" + status.inputSchema.properties.waitTimeoutMs.maximum));
+  assert.match(status.description, /awaiting_approval.*pause polling.*ask the user.*antigravity_approval_respond/);
+  assert.match(tool("turn_interrupt").description, /Elapsed time, silence and passing local tests do not justify cancellation/);
 });
 
 test("bundled reminders cover short continuations and edits without replaying input or triggering delegation", async (t) => {
@@ -134,7 +156,8 @@ test("bundled reminders cover short continuations and edits without replaying in
   assert.doesNotMatch(design, /review|diagnosis/);
   for (const reminder of [planning, design, delivery]) {
     assert.match(reminder, /antigravity-collab/);
-    assert.match(reminder, /must/i);
+    assert.match(reminder, /Skip duplicate requests/);
+    assert.match(reminder, /Wait for results/);
     assert.match(reminder, /authorized/i);
     assert.match(reminder, /ask once/i);
     assert.match(reminder, /declined/i);

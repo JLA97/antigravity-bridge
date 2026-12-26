@@ -40,7 +40,7 @@ codex plugin list --marketplace antigravity-bridge
 | `agy` | 当 Codex 找不到 `agy` 时，指定官方 CLI 的绝对路径。下次启动 ACP 进程时生效。 |
 | `collaboration` | 默认 `suggest`，提示 Codex 在高风险改动后、连续两轮排查无进展时，或重大设计决策前提议协作。设为 `on-request` 可关闭主动提议。两种模式均需用户授权后才委托。更改此项后请新开 Codex 会话或重启 MCP 服务。 |
 
-触发条件由 Codex 根据任务判断。用户已经授权的工作可以在原范围内继续，明确拒绝后不重复提议。普通文档、格式调整和简单改动通常由 Codex 直接完成。
+插件通过 MCP 指令和 Skill 提供协作策略，无需在 `AGENTS.md` 中重复配置。触发条件由 Codex 根据任务判断。用户已经授权的工作可以在原范围内继续，等待答复或明确拒绝后不重复提议。常规问答、普通文档、格式调整和简单改动通常由 Codex 直接完成。
 
 ### 主动协作检查
 
@@ -52,7 +52,7 @@ codex plugin list --marketplace antigravity-bridge
 | `PostToolUse` · `update_plan` | 存在进行中步骤且没有已完成步骤时提醒设计讨论。全部完成时提醒审查。全待办和中间进度更新保持静默。 |
 | `PostToolUse` · `apply_patch` | 提醒在交付前检查整轮变更。仅涉及文档（`.md`、`.mdx`、`.rst`、`.txt`）或常见 JS/TS 测试文件（如 `.test.mjs`、`.spec.tsx`）时跳过。混合补丁和移动文件同时检查所有路径。 |
 
-满足协作条件时，提醒要求 Codex 在已有授权范围内调用反重力，缺少授权时询问一次，等待答复或已被拒绝时不重复询问。同意开发本身不代表授权委托，已做设计讨论也不能替代代码审查。
+满足协作条件时，提醒要求 Codex 在已有授权范围内调用反重力，缺少授权时询问一次。同意开发本身不代表授权委托。设计讨论和交付审查分别判断是否需要协作。同一高风险改动的多个补丁在完成后合并审查一次。重复提醒时继续跟进已有回合，或复用已核实的结果。
 
 钩子只返回固定提示，不读取会话记录，不保存或转发输入，不调用模型，不拦截操作。每次仅判断当前事件，工具明确返回 `success: false` 时跳过。连续的代码补丁仍可能重复触发提醒。实际判断和执行由 Codex 完成，钩子无法保证协作一定发生。`on-request` 模式下钩子静默。
 
@@ -60,6 +60,7 @@ codex plugin list --marketplace antigravity-bridge
 
 ## 升级说明
 
+- **0.8.3** 两种模式的 MCP 指令均控制在 512 个字符内。协作提醒和 Skill 要求合并同一改动的审查，持续等待已启动的回合，并明确披露未完成的验证。新增慢审查行为测试。
 - **0.8.2** 协作 Skill 提供六种可组合的协作模式。规划、排查和交付提醒新增对方案复杂度、目标偏移和验收证据的关注，沿用原有的授权和调用方式。
 - **0.8.1** 缩短两个钩子的提示，明确协作时机和授权动作，减少计划和纯测试补丁的重复提醒。新增可选的 Codex 模型行为测试。
 - **0.8.0** 增加规划和交付前的本地协作提醒，支持按需查询账户配额、上下文和累计 token，按历史回复分叉，发现 ACP 会话命令。请先升级到 [agy 1.5.31](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.31) 或更新版本。
@@ -147,8 +148,7 @@ approval_mode = "prompt"
 {
   "cwd": "/absolute/path/to/your-project",
   "purpose": "diagnosis",
-  "prompt": "分析偶发的超时，给出可复现步骤、关键代码位置和未验证的假设。",
-  "waitTimeoutMs": 0
+  "prompt": "分析偶发的超时，给出可复现步骤、关键代码位置和未验证的假设。"
 }
 ```
 
@@ -165,7 +165,11 @@ Codex 对照代码、差异和测试核实关键结论。证据充分即可结�
 
 ### 进度、审批与恢复
 
-传 `waitTimeoutMs: 0` 可立即取回 `turnId`，此时 `sessionId` 可能仍为空。轮询时将上一份结果的 `cursor` 传给同一回合的 `sinceCursor`。当 `incremental` 为真时追加 `response`，按 `toolCallId` 更新工具、命令和文件变更。若有新 `plan` 则替换旧计划。审批始终使用最新完整列表。若 `cursorReset` 为真，丢弃旧视图。省略游标可重新获取完整快照。保留最近 48 个工具调用和回复末尾 48,000 个字符，截断时标记 `truncated`。
+有独立工作可并行处理时，启动任务可传 `waitTimeoutMs: 0` 立即取回 `turnId`，此时 `sessionId` 可能仍为空。收到 `running_in_background` 后，用同一个 `turnId` 调用 `antigravity_turn_status`，建议传 `waitTimeoutMs: 30000`。只需最终答复时省略游标。一次等待超时后继续等，状态查询不会启动新的模型任务。
+
+在作出相关决定或交付前，等待委托结束并核实结果。长时间没有输出时检查完整快照和待审批项，向用户说明进度。耗时较长、暂时无输出或本地测试通过都不能作为取消理由。仅按用户指示或为避免具体安全风险使用 `antigravity_turn_interrupt`。若任务未完成且无法恢复，交付时说明缺失的验证及其影响。
+
+需要增量进度时，将上一份结果的 `cursor` 传给同一回合的 `sinceCursor`。当 `incremental` 为真时追加 `response`，按 `toolCallId` 更新工具、命令和文件变更。若有新 `plan` 则替换旧计划。审批始终使用最新完整列表。若 `cursorReset` 为真，丢弃旧视图。省略游标可重新获取完整快照。保留最近 48 个工具调用和回复末尾 48,000 个字符，截断时标记 `truncated`。
 
 - `hasResponseText` 表示整个回合是否收到过非空白答复。最后一次增量为空也可能已收到完整答复。受保护的 `plan` 回合若以 `end_turn` 结束且从未返回正文，桥接会给出 `status: "incomplete"` 和 `incompleteReason: "empty_response"`。先读取完整快照和会话历史，再决定是否补充证据。普通实施任务可能仅有工具操作。
 - `deniedPermissions` 统计被拒绝的请求。`lastDeniedPermission` 仅在内存中保留最近一次的工具摘要与原因。原因包括受保护的咨询（`protected_plan`）、缺少一次性选项（`no_one_time_option`）和用户拒绝（`user_rejected`）。收到文字答复后仍需核实被拒的操作是否影响结论。
@@ -196,6 +200,8 @@ ANTIGRAVITY_BRIDGE_LIVE=1 ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local npm run test:live
 
 离线测试使用模拟的 ACP 进程。单独设置 `ANTIGRAVITY_BRIDGE_HOOKS=1` 时，在临时 Codex 主目录安装当前源码，用 `hooks/list` 验证发现结果，不更改信任状态或启动模型回合。
 
-行为测试需要已登录的 Codex，会消耗模型额度。每次在六个独立的只读临时会话里回放钩子生成的开发者指令。设计、诊断和审查场景核对模拟 ACP 任务的用途、Plan 模式和完成状态。新增的发布前审查场景检查委托内容是否包含原始需求和实际行为，以及 Codex 能否在已有测试通过时发现两者不符。另两个场景检查未授权时是否先询问、常规任务是否跳过。测试只为临时 MCP 服务开放四个模拟工具，不调用真实 agy，不更改本机钩子信任。模型输出可能波动，单次通过不能保证长期触发率，也不能验证宿主是否实际注入了提醒。
+行为测试需要已登录的 Codex，会消耗模型额度。六个只读临时会话回放钩子生成的开发者指令，检查设计、诊断、审查、发布前需求核对、未授权时先询问和常规任务跳过。另一个慢审查场景不回放钩子，模拟审查在 133 秒后才返回随机回执。测试检查同一变更只启动一次审查、查询次数受控、没有提前取消，并核对最终答复中的回执。可单独运行 `ANTIGRAVITY_BRIDGE_BEHAVIOR=1 node --test --test-name-pattern="slow review" test/behavior.test.mjs`。
+
+行为测试只为临时 MCP 服务开放所需的模拟工具，不调用真实 agy，不更改本机钩子信任。模型输出可能波动，单次通过不能保证长期触发率，也不能验证宿主是否实际注入了提醒。
 
 设置 `ANTIGRAVITY_BRIDGE_LIVE=1` 时，通过实际的 `codex app-server` 加载 MCP，在临时目录执行文件任务、核对权限请求、阅读会话历史并续接。设置 `ANTIGRAVITY_BRIDGE_LIVE_PLUGIN=local` 会在临时 Codex 主目录安装当前源码，额外验证 Skill 发现、表单、模型查询和会话分叉。实时测试使用当前机器已登录的 Antigravity，因而需要访问它的本地会话缓存和服务。

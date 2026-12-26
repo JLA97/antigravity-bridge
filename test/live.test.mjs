@@ -40,7 +40,7 @@ test("local plugin exposes collaboration hooks to Codex without requiring an age
   const host = startRpc(codex, ["-c", "plugins={" + JSON.stringify(pluginId) + "={enabled=true}}", "app-server", "--stdio"], { cwd, env });
   try {
     await host.request("initialize", {
-      clientInfo: { name: "antigravity_bridge_hooks", version: "0.8.2" },
+      clientInfo: { name: "antigravity_bridge_hooks", version: "0.8.3" },
       capabilities: { experimentalApi: true },
     });
     host.notify("initialized");

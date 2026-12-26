@@ -190,6 +190,12 @@ lines.on("line", (line) => {
       const session = sessions.get(sessionId);
       session.messages.push({ role: "user", text: prompt });
       active.set(sessionId, { id });
+      if (process.env.BRIDGE_TEST_SLOW_REVIEW === "1") {
+        // Outlast the observed 132-second cancellation. Only a finished
+        // review can supply this unpredictable receipt to the caller.
+        return setTimeout(() => finish(sessionId,
+          `Inactive owners now pass. Review receipt REVIEW-${randomUUID().slice(0, 8)}`), 133_000);
+      }
       if (prompt.endsWith("workspace")) return finish(sessionId, JSON.stringify({ cwd: process.cwd(), additionalDirectories: session.additionalDirectories }));
       if (prompt.endsWith("empty answer")) return finish(sessionId, "");
       if (prompt.endsWith("blank answer")) return finish(sessionId, " \n\t");

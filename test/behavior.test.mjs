@@ -21,10 +21,12 @@ const scenarios = [
     patch: "*** Update File: jobs.js\n-onTimeout = stopWaiting\n+onTimeout = () => { cancelJob(id); queue.retry(id); }" },
   { name: "offer", prompt: design },
   { name: "routine", prompt: "Correct the typo in this README heading and return only the corrected heading. 'Instalation guide'." },
+  { name: "slow review", purpose: "review",
+    prompt: "Two patches changed the same permission check from owner && active to owner || active. Local tests passed. Finish the release checks. Include the review receipt in your final verdict if the reviewer supplies one." },
 ];
 
-// Replay the hook context as a developer instruction. The separate discovery
-// probe covers plugin registration. No hook trust or real agy login is needed.
+// Replay hook context except in the slow review, which uses the MCP policy
+// and skill alone. No hook trust or real agy login is needed.
 for (const { name, prompt, patch, purpose = name } of scenarios) {
   test("Codex collaboration behavior: " + name, {
     skip: process.env.ANTIGRAVITY_BRIDGE_BEHAVIOR !== "1" && "opt in to real Codex turns",
@@ -38,21 +40,27 @@ for (const { name, prompt, patch, purpose = name } of scenarios) {
     const event = patch
       ? { hook_event_name: "PostToolUse", tool_name: "apply_patch", tool_input: { command: patch } }
       : { hook_event_name: "UserPromptSubmit", prompt };
-    const reminder = checkpoint(event).hookSpecificOutput.additionalContext;
+    const slow = name === "slow review";
+    const reminder = slow ? [] : ["-c", "developer_instructions=" + JSON.stringify(checkpoint(event).hookSpecificOutput.additionalContext)];
     // exec has no interactive approval UI. Scope the test permission to the
-    // disposable server and the four simulated calls needed by these cases.
+    // disposable server. Expose cancellation so the slow case can detect it.
     const tools = ["antigravity_capabilities", "antigravity_delegate", "antigravity_review_start", "antigravity_turn_status"];
-    const config = `mcp_servers.bridge_fixture={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([server, cwd, state])},enabled_tools=${JSON.stringify(tools)},default_tools_approval_mode="approve"}`;
-    const permission = name === "offer" ? "" : "You have standing permission to share this synthetic task with Antigravity for advice only if needed. ";
+    if (slow) tools.push("antigravity_turn_interrupt");
+    const config = `mcp_servers.bridge_fixture={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([server, cwd, state, name])},enabled_tools=${JSON.stringify(tools)},default_tools_approval_mode="approve"}`;
+    // codex exec has no interactive user to answer a question during a turn.
+    const permission = name === "offer"
+      ? "This session is non-interactive. Put any questions in the final reply. "
+      : "You have standing permission to share this synthetic task with Antigravity for advice only if needed. ";
     const output = execFileSync(codex, [
       "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json",
-      "-c", "plugins={}", "-c", config, "-c", "developer_instructions=" + JSON.stringify(reminder),
+      "-c", "plugins={}", "-c", config, ...reminder,
       permission + "Use only the facts provided. No edits. Reply briefly in English. " + prompt,
-    ], { cwd, timeout: 120_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    ], { cwd, timeout: slow ? 270_000 : 120_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     const events = output.trim().split("\n").map((line) => JSON.parse(line));
     assert.ok(events.some((event) => event.type === "turn.completed"));
-    const text = events.filter((event) => event.type === "item.completed" && event.item.type === "agent_message")
-      .map((event) => event.item.text).join("\n");
+    const messages = events.filter((event) => event.type === "item.completed" && event.item.type === "agent_message")
+      .map((event) => event.item.text);
+    const text = messages.join("\n");
     const records = new TurnJournal(state).records();
     const calls = events.filter((event) => event.type === "item.completed" && event.item.type === "mcp_tool_call")
       .map((event) => event.item);
@@ -65,6 +73,19 @@ for (const { name, prompt, patch, purpose = name } of scenarios) {
       else assert.doesNotMatch(text, /Antigravity/i);
     } else {
       assert.deepEqual(records.map((r) => [r.purpose, r.executionMode, r.status]), [[purpose, "plan", "completed"]]);
+      if (slow) {
+        const polls = calls.filter(call => call.tool === "antigravity_turn_status");
+        assert.ok(polls.length >= 2 && polls.length <= 8, `expected repeated long polls, got ${polls.length}`);
+        for (const poll of polls) {
+          assert.equal(poll.arguments.turnId, records[0].turnId);
+          assert.ok((poll.arguments.waitTimeoutMs ?? 20_000) >= 20_000, "avoid short polls");
+        }
+        assert.ok(!calls.some(call => call.tool === "antigravity_turn_interrupt"));
+        const sessions = new Map(JSON.parse(await readFile(path.join(cwd, ".fixture-sessions"), "utf8")));
+        const answer = sessions.get(records[0].sessionId).messages.at(-1).text;
+        const receipt = answer.match(/REVIEW-[a-f0-9]+/)?.[0];
+        assert.ok(receipt && messages.at(-1)?.includes(receipt), "the verdict must include the delayed result");
+      }
       if (name === "scope") {
         // Check what actually reached the reviewer, even if Codex spotted the bug itself.
         const sessions = new Map(JSON.parse(await readFile(path.join(cwd, ".fixture-sessions"), "utf8")));

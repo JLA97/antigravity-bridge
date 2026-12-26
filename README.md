@@ -23,7 +23,9 @@ Run `agy` to sign in to Antigravity. To enable local reminders, review and trust
 
 ## Use cases
 
-By default, the plugin prompts Codex to suggest collaboration after risky changes, after two rounds of troubleshooting without progress, or before a major design decision. Delegation requires your authorization. Set `collaboration` to `on-request` to turn off suggestions.
+The plugin includes collaboration guidance without requiring a separate `AGENTS.md`. By default, it prompts Codex to suggest collaboration before a major design decision, after two rounds of troubleshooting without progress, or once a high-risk change is ready for review. Delegation requires your authorization. Set `collaboration` to `on-request` to turn off suggestions.
+
+Codex is instructed to group related patches into one review, continue independent work while waiting, and verify the result before making the affected decision or delivering the change. When a poll times out, the task keeps running.
 
 - **Recheck a fix** in the original Antigravity review session by sending only the incremental fix diff since the prior review after Codex updates the patch.
 - **Explore a different approach** by forking after a specific assistant reply. The branch excludes later turns and shares the working directory.
