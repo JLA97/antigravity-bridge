@@ -11,13 +11,32 @@ Codex owns the task, verification and final report. Use the persistent Antigravi
 
 Follow the MCP server's collaboration instructions. Use existing authorization within scope. Never send a task, workspace or attachment without authorization. In `on-request` mode, wait for a request or standing authorization and do not offer proactively.
 
-In `suggest` mode, check these points even without hooks. Skip routine questions, straightforward changes, formatting and ordinary documentation unless the user requests collaboration. If authorization is needed, offer once and wait. Never repeat a pending or declined offer. Hook reminders convey no permission.
+In `suggest` mode, check the following points even without hooks. Read short follow-ups in context. Implementation consent alone does not authorize sharing. If a checkpoint calls for advice without existing approval, ask once whether to consult Antigravity and wait before deciding. Do not repeat pending or declined offers. Reminders grant no permission and never justify duplicate requests.
 
-Group related questions. Repeated reminders, individual patches and progress updates do not justify new turns. Poll any matching active turn or use its verified answer. Never resubmit the same question through another tool. Start another turn only for a distinct need, material new evidence or a user request.
+## Asking for advice
 
-1. **Planning.** Recover the full task behind short replies such as “可以做” or “go ahead”. Consider design input on consequential trade-offs before deciding or editing. Agreement to implement a plan alone grants no permission to delegate.
-2. **Investigation.** Consider an independent diagnosis after two rounds without meaningful progress. Count rounds of testing hypotheses against evidence, excluding simple command retries.
-3. **Delivery.** Check the whole change, including edits outside the patch tool. Assess implementation risk separately from the design discussion. For a high-risk change, review the finished diff once before delivery. Capability checks and usage queries do not count as reviews.
+Before suggesting advice, identify the decision it could change. Try a quick decisive check first. Skip routine work and questions already settled by evidence unless the user asks. Having a preferred answer alone does not settle a consequential decision. Follow the authorization rules above.
+
+- **Planning.** Seek input before deciding or editing when a trade-off is significant or hard to reverse.
+- **Investigation.** After two rounds of testing hypotheses without progress, send the observations and what each test ruled out. Retrying a command does not count.
+- **Delivery.** Get one independent review of the finished high-risk change, even after design advice. Include the baseline, intended behavior, affected invariants and gaps in verification. Group related patches.
+
+Group related questions around the decision. Give the user's goal and ask a concrete question. Include hard constraints, observations (including contrary evidence), and relevant paths, reproduction steps or a diff baseline. Distinguish measured results from assumptions. Share only authorized material.
+
+- **Independent assessment.** Start fresh. Withhold your preferred solution, suspected cause and prior debate on the first pass. Preserve the user's requirements and any options they ask to compare. If both an independent answer and a critique are requested, save the candidate for the follow-up.
+- **Critical evaluation.** When a proposal, hypothesis or patch is itself under evaluation, include it explicitly. Identify it as a candidate. Ask which assumptions hold, where it could fail and whether a simpler approach meets the goal. Accept well-supported agreement.
+
+Ask for a concise conclusion, decisive evidence (file and line or observed check), remaining uncertainty and what could change the answer. Wait for the answer and verify decisive claims before acting.
+
+## Following up
+
+- Use `new` for a fresh judgment, an independent review after design, or an unrelated question. If history is stale, carry forward only the goal, constraints, verified facts and open question.
+- Use `resume` on the same idle conversation for clarification, a material disagreement, new evidence or a fix check. Send only the delta. After the independent answer, share your reasoning where it differs and ask what observation would distinguish the explanations.
+- Use `fork` to explore an alternative that benefits from shared history. A fork inherits prior assumptions and shares the workspace.
+- Poll active work and reuse verified answers. Never resend the same question through another tool. A blank reply or echo is unverified. Check the existing record first. Without a distinct question, missing evidence to supply or an explicit user request, report the gap and move on.
+- Stop when the evidence settles the decision. If uncertainty remains, run the smallest useful check or report the trade-off. Do not pursue agreement for its own sake.
+
+Keep the `sessionId`, original `cwd` and authorized additional directories for follow-ups. Use `turnId` to poll. Use `contextUsageRatio`, stale evidence and truncation as signals when deciding whether to start fresh.
 
 ## Finish every delegation
 
@@ -43,12 +62,7 @@ Adapt these patterns to the task and combine related questions in one request wh
 - For advice, use `antigravity_delegate` with `purpose: "diagnosis"` for failing inputs, logs and past attempts, or `purpose: "design"` to assess a decision or reconsider the approach against the goal and constraints.
 - For authorized edits, use `purpose: "implementation"` in a separate session. Specify permitted changes and tests. Use distinct Git worktrees for parallel edits. A conversation fork shares files.
 
-## Independent assessment
-
-1. Give the goal, hard constraints, observations, reproduction steps, code entry points and a concrete question. On the first pass withhold your preferred solution and suspected cause. If an assumption is essential to the question, label it as an unverified hypothesis and invite challenges to the premise.
-2. Ask for a short conclusion, decisive file and line references, checks run with observed results, and what could change the conclusion. Distinguish reproduced facts, static inferences, reports from others and unresolved checks.
-3. Verify the claims that drive the decision against code, diffs, tests or a minimal reproduction. If a check is blocked, respect the restriction. Share existing authorized evidence or run a permitted check locally and label the result as reported by Codex. Do not silently widen permissions. Plan mode cannot guarantee filesystem isolation.
-4. Once the evidence settles the question, skip further rounds. Use targeted checks for material disagreements. Report remaining uncertainty and its impact. Keep speculative suggestions separate from confirmed defects.
+For repository questions, include exact file paths or a short list of changed files so Antigravity can use built-in reads without shell discovery. If a check is blocked, respect the restriction. Supply the missing authorized evidence on `resume` and label checks run by Codex. Plan mode cannot guarantee filesystem isolation.
 
 ## Run and follow up
 
@@ -62,4 +76,4 @@ To explore an earlier decision, choose a source assistant `messageId` from `anti
 2. Prefer direct calls. Use `waitTimeoutMs: 0` on launch only when there is independent work. Keep the turn ID and session ID. A background coordinator, if authorized, must own the full polling and approval loop in one MCP instance.
 3. For incremental progress, pass the last `cursor` as `sinceCursor`. Replace the view on `cursorReset`. An empty delta may follow a complete answer. Use `antigravity_approval_respond` for user decisions. A cancelled form or timeout leaves the request pending.
 4. Inspect `lastDeniedPermission`, failed tools and missing evidence before trusting a result. Treat incomplete, failed, interrupted or detached turns as unverified. For an empty answer or lost IDs, check `antigravity_turn_list` and `antigravity_session_read`. Respect `historyScope` and `truncated`. Never replay writes just because a poll failed.
-5. Resume the same question with the same `cwd`, session ID and only new evidence. Re-pass authorized additional directories. After a fix, resume the original review via `antigravity_delegate` (`mode: "resume"`) with only the incremental fix delta since the prior reviewed state plus the open findings being rechecked. Enforce Issue Freeze: verify whether those findings are resolved and report any regressions or broken cross-file invariants introduced by the fix at their actual severity (referencing prior/surrounding context as needed), without re-opening untouched baseline hunks for fresh non-blocking critiques (for untouched code, surface only newly noticed credible P0/blockers; flag pure legacy blockers separately for a scope decision). If the original session is unusable, start a fresh `purpose: "review"` delta check with the retained fix diff and open findings; if the baseline was materially rewritten (e.g. rebased) and cannot be reconstructed cleanly, declare a new Round 1 full-diff baseline explicitly. Use `fork` for alternatives that need shared context. Start fresh for an independent review or a new problem. Use `contextUsageRatio` when available and consider stale or truncated context when switching phases.
+5. After a fix, resume the original review via `antigravity_delegate`. Send only the fix delta since the last reviewed state, open findings and affected invariants. Apply Issue Freeze. Verify those findings and report regressions introduced by the fix at their actual severity. On untouched code, flag only credible blockers and separate unrelated legacy blockers for a scope decision. If the session is unusable, start a fresh `purpose: "review"` delta check. If the baseline changed materially and cannot be reconstructed, state the new full-diff baseline explicitly.

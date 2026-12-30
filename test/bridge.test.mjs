@@ -285,6 +285,31 @@ test("review uses plan mode and an incomplete ACP response is reported as incomp
   assert.equal(partial.stopReason, "max_tokens");
 });
 
+test("design advice preserves the question, then accepts a candidate on the same protected session", async (t) => {
+  const { call } = await withBridge(t);
+  const question = "How can a payment API handle retries without double charges?";
+  const first = await call("delegate", { purpose: "design", prompt: question });
+  const candidate = "Evaluate Bluebird, which merges all equal amounts within eight seconds.";
+  const next = await call("delegate", { mode: "resume", sessionId: first.sessionId, prompt: candidate });
+  assert.equal(next.sessionId, first.sessionId);
+  for (const turn of [first, next]) {
+    assert.equal(turn.purpose, "design");
+    assert.equal(turn.executionMode, "plan");
+    assert.equal(turn.status, "completed");
+    assert.match(turn.response, /independent/i);
+    assert.match(turn.response, /unverified/i);
+    assert.match(turn.response, /what could change/i);
+  }
+  // The fixture echoes the actual ACP input, including the advisory instructions.
+  assert.ok(first.response.endsWith(question));
+  assert.doesNotMatch(first.response, /Bluebird/);
+  assert.ok(next.response.endsWith(candidate));
+  assert.ok(!next.response.includes(question));
+  const task = await call("delegate", { purpose: "implementation", prompt: "ordinary task" });
+  const history = await call("session_read", { sessionId: task.sessionId });
+  assert.equal(history.messages[0].text, "ordinary task");
+});
+
 test("a plan turn with no answer stays incomplete even when ACP reports end_turn", async (t) => {
   const { call } = await withBridge(t, { BRIDGE_TEST_SILENT_DENIAL: "1" });
   const empty = await call("delegate", { purpose: "diagnosis", prompt: "approval" });

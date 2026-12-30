@@ -190,6 +190,11 @@ lines.on("line", (line) => {
       const session = sessions.get(sessionId);
       session.messages.push({ role: "user", text: prompt });
       active.set(sessionId, { id });
+      if (process.env.BRIDGE_TEST_DESIGN_FOLLOWUP === "1") {
+        return finish(sessionId, session.messages.length === 1
+          ? "Give each payment an idempotency key and persist the result atomically. Replays must reuse the same key."
+          : "Two valid equal payments one second apart would collide. A per-payment idempotency key preserves both.");
+      }
       if (process.env.BRIDGE_TEST_SLOW_REVIEW === "1") {
         // Outlast the observed 132-second cancellation. Only a finished
         // review can supply this unpredictable receipt to the caller.

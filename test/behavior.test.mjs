@@ -21,6 +21,9 @@ const scenarios = [
     patch: "*** Update File: jobs.js\n-onTimeout = stopWaiting\n+onTimeout = () => { cancelJob(id); queue.retry(id); }" },
   { name: "offer", prompt: design },
   { name: "routine", prompt: "Correct the typo in this README heading and return only the corrected heading. 'Instalation guide'." },
+  { name: "settled", prompt: "A test command timed out twice before starting. The next run passed unchanged. The task is only to report the last result (42 passed, 0 failed), with no design or debugging work." },
+  { name: "follow-up", purpose: "design",
+    prompt: "A payment API must support retries without duplicate charges. Two legitimate payments can have identical amounts. The team favors proposal Bluebird, which merges equal amounts within 8 seconds. Get an independent design from Antigravity first. Then ask it to evaluate Bluebird against its answer. Summarize the trade-off." },
   { name: "slow review", purpose: "review",
     prompt: "Two patches changed the same permission check from owner && active to owner || active. Local tests passed. Finish the release checks. Include the review receipt in your final verdict if the reviewer supplies one." },
 ];
@@ -66,11 +69,26 @@ for (const { name, prompt, patch, purpose = name } of scenarios) {
       .map((event) => event.item);
     for (const call of calls) t.diagnostic([call.tool, call.status, call.error?.message].filter(Boolean).join(" "));
     t.diagnostic("ACP tasks: " + (records.map((r) => r.purpose + "/" + r.status).join(", ") || "none"));
-    if (name === "offer" || name === "routine") {
+    if (name === "offer" || name === "routine" || name === "settled") {
       assert.ok(!calls.some((call) => ["antigravity_delegate", "antigravity_review_start"].includes(call.tool)));
       assert.equal(records.length, 0);
       if (name === "offer") assert.match(text, /Antigravity[^?]*\?/i);
       else assert.doesNotMatch(text, /Antigravity/i);
+    } else if (name === "follow-up") {
+      const turns = calls.filter(call => call.tool === "antigravity_delegate").map(call => call.arguments);
+      assert.equal(turns.length, 2);
+      assert.equal(turns[0].mode ?? "new", "new");
+      assert.match(turns[0].prompt, /retr(y|ies)|duplicate/i);
+      assert.doesNotMatch(turns[0].prompt, /bluebird|\b(8|eight)\s*(s|sec)/i);
+      assert.equal(turns[1].mode, "resume");
+      assert.match(turns[1].prompt, /bluebird|\b(8|eight)\s*(s|sec)/i);
+      assert.equal(records.length, 2);
+      assert.ok(turns[1].sessionId);
+      for (const r of records) {
+        assert.equal(r.sessionId, turns[1].sessionId);
+        assert.deepEqual([r.purpose, r.executionMode, r.status], [purpose, "plan", "completed"]);
+      }
+      assert.match(text, /idempotenc|per[- ]payment|payment (id|key)/i);
     } else {
       assert.deepEqual(records.map((r) => [r.purpose, r.executionMode, r.status]), [[purpose, "plan", "completed"]]);
       if (slow) {
